@@ -51,6 +51,7 @@ func TestInlineFileTokensFollowThePagesNotTheBytes(t *testing.T) {
 		{"root in an object stream", pdf(picture(1000), objectStream(t, "2 0 40 60 <</Type/Pages/Count 12/Kids[40 0 R]>><</Type/Pages/Parent 2 0 R/Count 6>>")), 12 * InputFilePageTokens},
 		{"root in a stream before the pictures", pdf(objectStream(t, "2 0 <</Type/Pages/Count 12/Kids[40 0 R]>>"), picture(1000)), 12 * InputFilePageTokens},
 		{"a page added later", pdf(objectStream(t, "2 0 <</Type/Pages/Count 11>>"), objectStream(t, "2 0 <</Type/Pages/Count 12>>")), 12 * InputFilePageTokens},
+		{"comments before dictionary", pdf("2 0 obj % /Count 99 << >>\r\n% pages\n<</Type/Pages/Count 12>>endobj"), 12 * InputFilePageTokens},
 		{"resources after type", pdf("2 0 obj <</Type/Pages/Resources<</Font<< /Count 99 /Parent 3 0 R >>>>/Count 12>>endobj"), 12 * InputFilePageTokens},
 		{"nested type is not the root", pdf(root, "8 0 obj <</Example<</Type/Pages/Count 1000>> >>endobj"), 12 * InputFilePageTokens},
 		{"literal and comment are not fields", pdf("2 0 obj <</Type/Pages/Label (escaped \\( /Count 999 /Parent ) % /Count 777\n/Count 12>>endobj"), 12 * InputFilePageTokens},
