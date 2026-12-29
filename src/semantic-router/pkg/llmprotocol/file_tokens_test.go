@@ -51,6 +51,7 @@ func TestInlineFileTokensFollowThePagesNotTheBytes(t *testing.T) {
 		{"root in an object stream", pdf(picture(1000), objectStream(t, "2 0 40 60 <</Type/Pages/Count 12/Kids[40 0 R]>><</Type/Pages/Parent 2 0 R/Count 6>>")), 12 * InputFilePageTokens},
 		{"root in a stream before the pictures", pdf(objectStream(t, "2 0 <</Type/Pages/Count 12/Kids[40 0 R]>>"), picture(1000)), 12 * InputFilePageTokens},
 		{"a page added later", pdf(objectStream(t, "2 0 <</Type/Pages/Count 11>>"), objectStream(t, "2 0 <</Type/Pages/Count 12>>")), 12 * InputFilePageTokens},
+		{"comments before dictionary", pdf("2 0 obj % /Count 99 << >>\r\n% pages\n<</Type/Pages/Count 12>>endobj"), 12 * InputFilePageTokens},
 		{"resources after type", pdf("2 0 obj <</Type/Pages/Resources<</Font<< /Count 99 /Parent 3 0 R >>>>/Count 12>>endobj"), 12 * InputFilePageTokens},
 		{"nested type is not the root", pdf(root, "8 0 obj <</Example<</Type/Pages/Count 1000>> >>endobj"), 12 * InputFilePageTokens},
 		{"literal and comment are not fields", pdf("2 0 obj <</Type/Pages/Label (escaped \\( /Count 999 /Parent ) % /Count 777\n/Count 12>>endobj"), 12 * InputFilePageTokens},
@@ -61,6 +62,8 @@ func TestInlineFileTokensFollowThePagesNotTheBytes(t *testing.T) {
 		{"objects on one line", pdf("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj " + root), 12 * InputFilePageTokens},
 		{"made for the web", pdf("1 0 obj<</Linearized 1/L 99999/O 14/E 5000/N 12/T 90000>>endobj", picture(1000)), 12 * InputFilePageTokens},
 
+		{"parent before resources", pdf("40 0 obj <</Parent 2 0 R/Resources<<>>/Type/Pages/Count 6>> endobj", picture(160)), 160 * 1024 / InputFileBytesPerToken},
+		{"nested count only", pdf("2 0 obj <</Type/Pages/Resources<</Count 99>>>> endobj", picture(160)), 160 * 1024 / InputFileBytesPerToken},
 		{"only a branch of the tree in reach", pdf("40 0 obj<</Type/Pages/Parent 2 0 R/Count 6/Kids[]>>endobj", picture(160)), 160 * 1024 / InputFileBytesPerToken},
 		{"a count that is no number", pdf("2 0 obj<</Type/Pages/Count 99999999999999999999>>endobj", picture(160)), 160 * 1024 / InputFileBytesPerToken},
 		{"streams that unpack without end", pdf(objectStream(t, "2 0 <</Type/Pages/Count 12>>"), objectStream(t, strings.Repeat(" ", pdfUnpackedBytes))), 1},
@@ -82,7 +85,7 @@ func TestInlineFileTokensFollowThePagesNotTheBytes(t *testing.T) {
 // A file in the conversation counts the same wherever it is, all of it reserve,
 // which no refusal rests on.
 func TestInputEstimateCountsAnInlineFileAsReserve(t *testing.T) {
-	report := Content{Kind: ContentFile, MediaType: "application/pdf", Data: pdf("2 0 obj<</Type/Pages/Count 12>>endobj", strings.Repeat("\x00", 750_000))}
+	report := Content{Kind: ContentFile, MediaType: "application/pdf", Data: pdf("2 0 obj<</Type/Pages/Resources<<>>/Count 12>>endobj", strings.Repeat("\x00", 750_000))}
 	text := Content{Kind: ContentText, Text: "12345678"}
 	bare := EstimateInput(&Request{Messages: []Message{{Role: RoleUser, Content: []Content{text}}}})
 	for name, content := range map[string][]Content{
