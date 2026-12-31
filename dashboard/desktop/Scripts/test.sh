@@ -19,6 +19,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$desktop"
+node ../wasm/wasm_node_test.js "$resources/dist/signal-compiler.wasm" "$resources/dist/wasm_exec.js"
 flags=(-swift-version 5 -target arm64-apple-macos14.0 -parse-as-library -strict-concurrency=complete -warnings-as-errors)
 xcrun swiftc "${flags[@]}" -typecheck Sources/*.swift
 compile() {

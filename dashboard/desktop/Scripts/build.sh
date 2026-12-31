@@ -43,19 +43,19 @@ else
     .venv/bin/python -B -m cli.builtin_recipes_json list > "$resources/builtin-recipes.json"
   )
 
-  # The Go helpers use cgo, including SQLite in the Dashboard backend.
-  export GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=14.0
-  export CGO_CFLAGS='-O2 -g -mmacosx-version-min=14.0' CGO_CXXFLAGS='-O2 -g -mmacosx-version-min=14.0'
   (
+    # The Go helpers use cgo, including SQLite in the Dashboard backend.
+    export GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=14.0
+    export CGO_CFLAGS='-O2 -g -mmacosx-version-min=14.0' CGO_CXXFLAGS='-O2 -g -mmacosx-version-min=14.0'
     cd "$root/src/semantic-router"
     GOMAXPROCS=3 GOMEMLIMIT=2200MiB go build -mod=readonly -p 3 -trimpath -ldflags='-s -w' \
       -o "$resources/router" ./cmd
-  )
-  (
+
     cd "$root/dashboard/backend"
     GOMAXPROCS=2 go build -mod=readonly -p 2 -trimpath -ldflags='-s -w' \
       -o "$resources/dashboard" .
   )
+  make -C "$root/dashboard/wasm" build
   (
     cd "$root/dashboard/frontend"
     npm ci --no-audit --no-fund
@@ -64,11 +64,13 @@ else
   dist="$root/dashboard/frontend/dist"
 fi
 
-if [[ ! -s "$dist/index.html" || ! -s "$resources/builtin-recipes.json" ]]; then
-  echo "Missing Dashboard index.html or built-in recipes." >&2
-  exit 1
-fi
 cp -RX "$dist" "$resources/dist"
+for asset in dist/index.html dist/signal-compiler.wasm dist/wasm_exec.js builtin-recipes.json; do
+  if [[ ! -f "$resources/$asset" || ! -s "$resources/$asset" ]]; then
+    echo "Missing or empty $asset. Run Scripts/build.sh without arguments to rebuild from source." >&2
+    exit 1
+  fi
+done
 cp -X "$root/website/static/model-catalog/catalog.json" "$resources/model-catalog.json"
 xcrun swift -swift-version 5 "$desktop/Scripts/Icon.swift" \
   "$root/dashboard/frontend/public/favicon.svg" "$stage/AppIcon.iconset"
