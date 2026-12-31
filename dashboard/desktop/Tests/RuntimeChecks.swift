@@ -42,7 +42,17 @@ struct RuntimeChecks {
             }
             try check(!manager.fileExists(atPath: config.path), "occupied port touched state")
             sockets.prefix(4).forEach { $0.release() }
+            let previous = temp.appendingPathComponent("auth-" + UUID().uuidString)
+            try manager.createDirectory(at: previous, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data(previous.lastPathComponent.utf8).write(to: temp.appendingPathComponent(".dashboard-session"))
+            let orphan = previous.appendingPathComponent("auth.db")
+            let preserved = previous.appendingPathComponent("unrelated.txt")
+            try Data().write(to: orphan)
+            try Data().write(to: preserved)
             try await runtime.start(config: fixed, secrets: secrets, adminPassword: admin)
+            try check(!manager.fileExists(atPath: orphan.path) && manager.fileExists(atPath: preserved.path),
+                      "stale session cleanup removed the wrong files")
+            try manager.removeItem(at: previous)
             let processes = try helperTree()
             try check(runtime.isRunning && runtime.ownsDashboardPort(), "unexpected Dashboard PID")
             try await checkLogin(ports.dashboard, admin)

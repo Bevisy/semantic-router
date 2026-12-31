@@ -367,8 +367,10 @@ private final class Run {
         guard fd >= 0 else { throw DesktopError("无法锁定应用数据目录。") }
         lock = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw DesktopError("另一个实例正在使用此应用数据目录。") }
+        Self.clearInterruptedSession(in: state)
         auth = state.appendingPathComponent("auth-" + UUID().uuidString)
         try files.createDirectory(at: auth, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try Data(auth.lastPathComponent.utf8).write(to: state.appendingPathComponent(".dashboard-session"), options: .atomic)
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -376,6 +378,27 @@ private final class Run {
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForResource = 30
         http = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }
+
+    // SIGKILL bypasses normal cleanup. Under the exclusive runtime lock, remove
+    // only the previous session's SQLite files, preserving unrelated contents.
+    private static func clearInterruptedSession(in state: URL) {
+        let files = FileManager.default
+        guard let name = try? String(contentsOf: state.appendingPathComponent(".dashboard-session"), encoding: .utf8),
+              let id = UUID(uuidString: String(name.dropFirst(5))), name == "auth-" + id.uuidString else { return }
+        let previous = state.appendingPathComponent(name)
+        guard let attributes = try? files.attributesOfItem(atPath: previous.path),
+              attributes[.type] as? FileAttributeType == .typeDirectory,
+              attributes[.ownerAccountID] as? UInt32 == getuid() else { return }
+        for database in ["auth.db", "status.sqlite"] {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let path = previous.appendingPathComponent(database + suffix).path
+                if (try? files.attributesOfItem(atPath: path)[.type]) as? FileAttributeType == .typeRegular {
+                    try? files.removeItem(atPath: path)
+                }
+            }
+        }
+        rmdir(previous.path)
     }
 
     deinit {
