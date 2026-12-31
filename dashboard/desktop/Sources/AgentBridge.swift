@@ -1,6 +1,6 @@
 import Foundation
 
-/// Opt-in CLI entry points. Neither client's shared settings are edited.
+/// Opt-in CLI entry points. Clients' shared settings are never edited.
 struct AgentBridge {
     let home: URL
     let state: URL
@@ -8,6 +8,7 @@ struct AgentBridge {
 
     private let profile = "vsr-desktop.config.toml"
     private let launcher = "claude-vsr"
+    private let piLauncher = "pi-vsr"
     private let key = "gateway.key"
 
     var connected: Bool {
@@ -33,6 +34,19 @@ struct AgentBridge {
 
     func removeClaudeLauncher() throws {
         _ = try manageLauncher(.remove)
+    }
+
+    var piConnected: Bool {
+        (try? managePiLauncher(.check)) == true
+    }
+
+    func installPiLauncher() throws -> URL {
+        _ = try managePiLauncher(.install)
+        return state.appendingPathComponent(piLauncher)
+    }
+
+    func removePiLauncher() throws {
+        _ = try managePiLauncher(.remove)
     }
 
     private var endpoint: String { "http://127.0.0.1:\(port)" }
@@ -100,6 +114,87 @@ struct AgentBridge {
 
         """#
         return try manage(action, directory, launcher, 0o700, script)
+    }
+
+    private func managePiLauncher(_ action: Action) throws -> Bool {
+        let agent = state.appendingPathComponent("pi")
+        let models = """
+        {
+          "providers": {
+            "vsr-desktop": {
+              "api": "openai-completions",
+              "baseUrl": "\(endpoint)/v1",
+              "apiKey": "$VSR_PI_GATEWAY_KEY",
+              "authHeader": true,
+              "models": [{ "id": "vsr/pi" }]
+            }
+          }
+        }
+        """
+        let path = keyPath.replacingOccurrences(of: "'", with: "'\\''")
+        let script = #"""
+        #!/bin/sh
+        set -eu
+        for option do
+          case "$option" in
+            --) break ;;
+            --agent-dir|--agent-dir=*|--provider|--provider=*|--model|--model=*|--api-key|--api-key=*)
+              echo 'pi-vsr 使用独立的 Pi 目录、模型和认证。需要自定义连接时请直接使用 pi。' >&2
+              exit 1 ;;
+          esac
+        done
+        key='\#(path)'
+        agent="${key%/*}/pi"
+        [ ! -L "${key%/*}" ] && [ ! -L "$agent" ] ||
+          { echo '不能通过符号链接读取 Pi 配置。' >&2; exit 1; }
+        for file in "$key" "$agent/models.json"; do
+          [ ! -L "$file" ] && [ -f "$file" ] && [ -s "$file" ] &&
+            [ "$(/usr/bin/stat -f '%u:%OLp:%l' "$file")" = "$(/usr/bin/id -u):600:1" ] ||
+            { echo '找不到本地网关密钥或 Pi 配置，或文件权限不安全。' >&2; exit 1; }
+        done
+        if ! /usr/bin/cmp -s "$agent/models.json" - <<'VSR_MODELS'
+        \#(models)
+        VSR_MODELS
+        then
+          echo 'Pi 配置已更改，已停止连接。' >&2
+          exit 1
+        fi
+        VSR_PI_GATEWAY_KEY=$(/bin/cat "$key")
+        [ -n "$VSR_PI_GATEWAY_KEY" ] || exit 1
+        export VSR_PI_GATEWAY_KEY
+        unset PI_CODING_AGENT_DIR PI_CODING_AGENT_SESSION_DIR
+        exec pi --agent-dir "$agent" --provider vsr-desktop --model vsr/pi "$@"
+
+        """#
+
+        func entry(_ operation: Action) throws -> Bool {
+            let directory: FileHandle
+            if action == .remove {
+                guard let existing = try openDirectory(state) else { return false }
+                directory = existing
+            } else {
+                directory = try checkedState()
+            }
+            return try manage(operation, directory, piLauncher, 0o700, script)
+        }
+        func config(_ operation: Action) throws -> Bool {
+            guard let directory = try openDirectory(agent, create: operation == .install) else { return false }
+            return try manage(operation, directory, "models.json", 0o600, models + "\n")
+        }
+
+        // Refuse conflicts before changing either file. Leave Pi sessions and settings intact.
+        switch action {
+        case .check:
+            return try entry(.check) && config(.check)
+        case .install:
+            _ = try entry(.check)
+            _ = try config(.install)
+            return try entry(.install)
+        case .remove:
+            _ = try config(.check)
+            _ = try entry(.remove)
+            return try config(.remove)
+        }
     }
 
     private func checkedState() throws -> FileHandle {
