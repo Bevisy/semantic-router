@@ -26,12 +26,11 @@ struct DecisionView: View {
                 Divider()
                 HStack(spacing: 12) {
                     Text("API 密钥")
-                    SecureField(saved ? "已保存在钥匙串，留空继续使用" : "输入决策服务的密钥", text: $newKey)
+                    SecureField(saved ? "已保存在钥匙串，留空继续使用" : "输入决策服务的密钥", text: editing($newKey))
                         .textFieldStyle(.roundedBorder)
-                        .onChange(of: newKey) { feedback = ""; failure = "" }
                     if testing { ProgressView().controlSize(.small) }
                     Button("测试决策") { test() }
-                        .disabled(testing || (newKey.isEmpty && !saved && model.settings.decisionRequiresKey))
+                        .disabled(trimmedKey.isEmpty && !saved && model.settings.decisionRequiresKey)
                     if saved {
                         Button(role: .destructive) { clearing = true } label: {
                             Image(systemName: "trash")
@@ -81,15 +80,16 @@ struct DecisionView: View {
                 Button("保存并设为默认") { save(activate: true) }.buttonStyle(.borderedProminent)
             }
             .controlSize(.large)
-            .disabled(testing || standard == nil || advanced == nil || standard == advanced)
+            .disabled(standard == nil || advanced == nil || standard == advanced)
         }
-        .disabled(model.phase.busy)
+        .disabled(model.phase.busy || testing)
         .onAppear { load() }
         .confirmationDialog("移除智能路由配置和已保存的决策密钥？", isPresented: $clearing, titleVisibility: .visible) {
             Button("移除", role: .destructive) {
+                clearFeedback()
                 model.perform {
                     try await model.clearDecision()
-                    feedback = ""
+                    newKey = ""
                     load()
                 }
             }
@@ -104,7 +104,7 @@ struct DecisionView: View {
                 Text(note).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            Picker(name, selection: choice) {
+            Picker(name, selection: editing(choice)) {
                 Text("请选择").tag(ModelRef?.none)
                 ForEach(model.settings.models) { ref in
                     Text(verbatim: model.settings.label(for: ref)).tag(Optional(ref))
@@ -114,22 +114,38 @@ struct DecisionView: View {
         }
     }
 
+    private var trimmedKey: String { newKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func editing<Value: Equatable>(_ field: Binding<Value>) -> Binding<Value> {
+        Binding(get: { field.wrappedValue }, set: { value in
+            guard value != field.wrappedValue else { return }
+            field.wrappedValue = value
+            clearFeedback()
+        })
+    }
+
+    private func clearFeedback() {
+        feedback = ""
+        failure = ""
+    }
+
     private func load() {
         standard = model.settings.standard ?? model.settings.models.first
         advanced = model.settings.advanced ?? model.settings.models.first { $0 != standard }
-        do { saved = try model.decisionKey.read() != nil }
-        catch { failure = DesktopModel.message(error) }
+        do { saved = try model.decisionKey.read()?.isEmpty == false }
+        catch {
+            saved = false
+            failure = DesktopModel.message(error)
+        }
     }
 
     private func test() {
         testing = true
-        feedback = ""
-        failure = ""
+        clearFeedback()
         Task {
             defer { testing = false }
             do {
-                let text = newKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                let key = text.isEmpty ? try model.decisionKey.read() : text
+                let key = trimmedKey.isEmpty ? try model.decisionKey.read() : trimmedKey
                 let probe = try ProviderProbe(baseURL: model.settings.decisionEndpoint, api: .chat, key: key)
                 let result = try await probe.testDecision(model: model.settings.decisionModel)
                 feedback = result == "standard" ? "连接成功，示例任务判为标准。" : "连接成功，示例任务判为高级。"
@@ -141,12 +157,13 @@ struct DecisionView: View {
 
     private func save(activate: Bool) {
         guard let standard, let advanced else { return }
+        clearFeedback()
         model.perform {
             try await model.configureDecision(standard: standard, advanced: advanced, newKey: newKey, activate: activate)
             newKey = ""
             load()
             if activate { navigation.open(.overview) }
-            else { feedback = "分级已保存，可在概览或菜单栏中启用。"; failure = "" }
+            else if failure.isEmpty { feedback = "分级已保存，可在概览或菜单栏中启用。" }
         }
     }
 }
