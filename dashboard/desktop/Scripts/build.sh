@@ -1,5 +1,5 @@
 #!/bin/bash
-# Pass a previous Contents/Resources directory to rebuild only the Swift shell.
+# A previous Contents/Resources directory supplies the Go helpers, frontend and recipes.
 set -euo pipefail
 
 if (( $# > 1 )) || [[ $# == 1 && ! -d "$1" ]]; then

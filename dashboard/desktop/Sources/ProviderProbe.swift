@@ -258,7 +258,12 @@ struct ProviderProbe {
             case 200..<300: break
             case 300..<400: throw ProviderIssue("服务请求重定向，请直接填写目标 API 地址。")
             case 401, 403: throw ProviderIssue("身份验证失败，请检查密钥与服务权限。")
-            case 429: throw ProviderIssue("服务限流或额度不足，请稍后重试。")
+            case 429:
+                if let value = http.value(forHTTPHeaderField: "Retry-After"),
+                   let seconds = Int(value), (1...86400).contains(seconds) {
+                    throw ProviderIssue("服务暂时限流（HTTP 429），请在 \(seconds) 秒后重试。")
+                }
+                throw ProviderIssue("服务繁忙或额度不足（HTTP 429），请稍后重试。")
             default: throw ProviderIssue("请求失败（HTTP \(http.statusCode)），请检查地址和接口类型。")
             }
             let tooLarge = ProviderIssue("服务响应过大，已停止读取。")

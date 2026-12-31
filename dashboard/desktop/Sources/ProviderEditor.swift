@@ -33,7 +33,6 @@ struct ProviderPreset: Identifiable {
         draft.modelText = models.joined(separator: "\n")
     }
 
-    // Limit presets to the wire formats and credential headers supported by this editor.
     static func presets(from data: Data) -> [ProviderPreset] {
         struct Catalog: Decodable {
             struct Entry: Decodable {

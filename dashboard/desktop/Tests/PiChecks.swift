@@ -1,6 +1,6 @@
 import Foundation
 
-@main
+@main @MainActor
 struct PiChecks {
     private static let files = FileManager.default
 
@@ -44,7 +44,6 @@ struct PiChecks {
         try write("test-before-rotation", to: key)
         mustFail { _ = try AgentBridge(home: home, state: state, port: 0).installPiLauncher() }
 
-        // An unrelated launcher must not trigger creation of an agent directory.
         try write("# user script", to: launcher, mode: 0o700)
         mustFail { _ = try bridge.installPiLauncher() }
         check(!files.fileExists(atPath: agent.path))

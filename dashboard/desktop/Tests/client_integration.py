@@ -14,13 +14,14 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOST = "127.0.0.1"
 PROMPT = "desktop-loopback-probe"
+STATE_LIMIT = 4096
 
 
 def responses(model):
@@ -89,6 +90,41 @@ class Provider(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def send_json(self, data):
+        body = json.dumps(data).encode()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def classify(self, request, authorized):
+        state = request["state"]
+        private = "private system message" in state
+        bounded = bool(state) and len(state.encode()) <= STATE_LIMIT
+        self.server.calls.append(("decision", authorized and bounded and not private))
+        if state == "offline":
+            self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        choice = "advanced" if state.startswith("hard") else "standard"
+        self.send_json(
+            {
+                "model": request["model"],
+                "answers": {
+                    name: {
+                        "type": "choice",
+                        "choice": choice,
+                        "confidence": 0.95,
+                        "probabilities": {
+                            k: 0.95 if k == choice else 0.05 for k in q["criteria"]
+                        },
+                    }
+                    for name, q in request["questions"].items()
+                },
+                "usage": {"input_tokens": 5, "output_tokens": 1},
+            }
+        )
+
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         request = json.loads(raw)
@@ -96,6 +132,13 @@ class Provider(BaseHTTPRequestHandler):
         # Retain only routing metadata and pass/fail flags, never credentials.
         bearer = self.headers.get_all("Authorization", [])
         api_key = self.headers.get_all("X-Api-Key", [])
+        key = self.server.key
+        leak = key in str(self.headers) or key.encode() in raw or key in self.path
+        if path == "/v1/systemone":
+            self.classify(
+                request, bearer == ["Bearer decision-only"] and not api_key and not leak
+            )
+            return
         if path == "/v1/responses":
             auth_ok = bearer == ["Bearer responses-only"] and not api_key
             handler = responses
@@ -109,12 +152,27 @@ class Provider(BaseHTTPRequestHandler):
             self.server.calls.append("unexpected provider path")
             self.send_error(404)
             return
-        key = self.server.key
-        leak = key in str(self.headers) or key.encode() in raw or key in self.path
         if not auth_ok or leak:
             self.server.calls.append(
                 "incorrect provider credentials or gateway key leak"
             )
+        elif not request.get("stream") and handler is chat:
+            self.server.calls.append((path, request["model"]))
+            self.send_json(
+                {
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "model": request["model"],
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {"role": "assistant", "content": "OK"},
+                        }
+                    ],
+                }
+            )
+            return
         elif request.get("stream") is not True or PROMPT.encode() not in raw:
             self.server.calls.append("missing prompt or streaming flag")
         else:
@@ -223,6 +281,46 @@ def gateway(router, root, provider, env):
                 proc.kill()
 
 
+def routing(port, provider):
+    path = "/v1/chat/completions"
+    for prompt, expected in [
+        ("simple", "fixture/pi"),
+        ("hard " + "x" * 5000, "fixture/advanced"),
+        ("offline", "fixture/pi"),
+    ]:
+        provider.calls.clear()
+        body = json.dumps(
+            {
+                "model": "vsr/desktop",
+                "messages": [
+                    {"role": "system", "content": "private system message"},
+                    {"role": "user", "content": prompt},
+                ],
+            }
+        )
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + provider.key,
+        }
+        with closing(http.client.HTTPConnection(HOST, port, timeout=20)) as conn:
+            conn.request("POST", path, body, headers)
+            result = conn.getresponse()
+            if result.status != HTTPStatus.OK or json.load(result)["model"] != expected:
+                raise AssertionError(
+                    f"Unexpected response for {expected}: {result.status}"
+                )
+        if provider.calls != [
+            ("decision", True),
+            (path, expected),
+        ]:
+            raise AssertionError(
+                f"Unexpected decision and delivery: {provider.calls!r}"
+            )
+    print(
+        "PASS automatic routing, state limit, credential isolation and offline fallback"
+    )
+
+
 def clients(args, root):
     if args.codex:
         command = [
@@ -306,8 +404,6 @@ def main():
     selected = [
         f"--{name}" for name in ("codex", "claude", "pi") if getattr(args, name)
     ]
-    if not selected:
-        parser.error("select at least one of --codex, --claude or --pi")
 
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
@@ -327,6 +423,7 @@ def main():
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)
         port = stack.enter_context(gateway(args.router.resolve(), root, provider, env))
+        routing(port, provider)
         # Do not inherit any account, client, proxy, hook or provider settings.
         client = dict(
             env,

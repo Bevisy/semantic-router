@@ -43,7 +43,11 @@ struct RouterConfigChecks {
         settings.providers.reverse()
         let fixed = try render(settings)
         let fixedRecipes = fixed["recipes"] as! [Object]
-        precondition(fixedRecipes.map(targets) == [[names[2]], [names[2]], [names[3]]])
+        precondition(fixedRecipes.count == Client.allCases.count)
+        for recipe in fixedRecipes {
+            let selected = (recipe["name"] as? String) == Client.claude.rawValue ? names[3] : names[2]
+            precondition(targets(recipe) == [selected])
+        }
         precondition((fixed["global"] as! Object)["model_catalog"] == nil)
 
         settings.standard = models[0]
@@ -52,8 +56,12 @@ struct RouterConfigChecks {
         settings.decisionEndpoint = "http://127.0.0.1:39117/v1/systemone"
         let mixed = try render(settings)
         let recipes = mixed["recipes"] as! [Object]
-        precondition(recipes[2]["signals"] == nil && targets(recipes[2]) == [names[3]])
-        for recipe in recipes.prefix(2) {
+        precondition(Set(recipes.compactMap { $0["name"] as? String }) == Set(Client.allCases.map(\.rawValue)))
+        for recipe in recipes {
+            if recipe["name"] as? String == Client.claude.rawValue {
+                precondition(recipe["signals"] == nil && targets(recipe) == [names[3]])
+                continue
+            }
             precondition(targets(recipe) == [names[2], names[0]])
             let signals = (recipe["signals"] as! Object)["systemone"] as! [Object]
             precondition(signals.count == 1 && signals[0]["deployment"] as? String == "hosted")

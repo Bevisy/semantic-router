@@ -1,6 +1,6 @@
 import Foundation
 
-@main
+@main @MainActor
 struct AgentChecks {
     private static let files = FileManager.default
 
@@ -103,7 +103,6 @@ struct AgentChecks {
         check(try !String(contentsOf: launcher, encoding: .utf8).contains("test-before-rotation"))
         try checkLauncher(root: root, launcher: launcher, key: key, bridge: bridge)
 
-        // Removing either client preserves the other, even if the key is lost.
         check(!files.fileExists(atPath: key.path))
         try bridge.removeClaudeLauncher()
         try bridge.removeClaudeLauncher()

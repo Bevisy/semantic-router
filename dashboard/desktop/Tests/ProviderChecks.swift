@@ -109,7 +109,7 @@ struct ProviderChecks {
         let decision = try await probe("/v1/systemone").testDecision(model: "vllm-sr/mobius-1")
         precondition(decision == "standard")
         for (path, expected) in [("/redirect", "重定向"), ("/denied", "身份验证"), ("/bad", "无法读取"),
-                                 ("/oversize", "响应过大"), ("/empty", "有效文本")] {
+                                 ("/oversize", "响应过大"), ("/empty", "有效文本"), ("/busy", "30 秒")] {
             do {
                 let target = try probe(path)
                 if path == "/oversize" || path == "/empty" {
@@ -192,6 +192,9 @@ private enum LoopbackProvider {
                 status = "307 Temporary Redirect\r\nLocation: /must-not-follow"
             case "get /denied/models":
                 status = "401 Unauthorized"
+                result = "fixture"
+            case "get /busy/models":
+                status = "429 Too Many Requests\r\nRetry-After: 30"
                 result = "fixture"
             case "get /bad/models": result = "fixture"
             case "post /oversize/chat/completions": result = String(repeating: "x", count: (256 << 10) + 1)
