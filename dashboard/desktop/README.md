@@ -136,9 +136,12 @@ dashboard/desktop/Scripts/test.sh --keychain --claude --pi
 
 The first command tests the packaged WebAssembly compiler, services, local HTTP
 fixtures and a hidden WebKit view. It requires a macOS graphical session,
-Node.js and Python 3. The second also exercises temporary Keychain entries and the named
-installed CLIs with isolated homes and loopback-only network access. An
-explicit `--codex` adds the real Codex CLI. No hosted keys are needed.
+Node.js and Python 3. The second also exercises temporary Keychain entries and
+the named CLIs with isolated homes and loopback-only network access. Claude
+Code and Pi read a temporary test file. Two simulated providers serve the
+same model ID with different keys. The test checks that each client stays on
+the selected provider and keeps the file contents out of the decision request.
+An explicit `--codex` adds the real Codex CLI. No hosted keys are needed.
 
 For a separate manual run, set `VSR_DESKTOP_STATE_DIR` to a private, empty
 directory and execute the bundle binary directly. This also isolates the

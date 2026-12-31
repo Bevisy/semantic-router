@@ -22,6 +22,10 @@ from pathlib import Path
 HOST = "127.0.0.1"
 PROMPT = "desktop-loopback-probe"
 STATE_LIMIT = 4096
+READ_ROUTES = {
+    "/one/v1/chat/completions": "standard",
+    "/two/v1/chat/completions": "advanced",
+}
 
 
 def responses(model):
@@ -73,15 +77,17 @@ def messages(model):
     yield {"type": "message_stop"}
 
 
-def chat(model):
-    for delta in [{"role": "assistant", "content": "PI_OK"}, {}]:
+def chat(model, text="PI_OK", call=None):
+    content = {"tool_calls": [call]} if call else {"content": text}
+    finish = "tool_calls" if call else "stop"
+    for delta in [{"role": "assistant"}, content, {}]:
         yield {
             "id": "chatcmpl-1",
             "object": "chat.completion.chunk",
             "created": 1780000000,
             "model": model,
             "choices": [
-                {"index": 0, "delta": delta, "finish_reason": None if delta else "stop"}
+                {"index": 0, "delta": delta, "finish_reason": None if delta else finish}
             ],
         }
 
@@ -98,15 +104,47 @@ class Provider(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reject(self, reason):
+        self.server.calls.append(reason)
+        self.send_error(HTTPStatus.BAD_REQUEST)
+
+    def read_turn(self, request, tier):
+        server = self.server
+        tools = [t["function"]["name"] for t in request.get("tools", [])]
+        if request["model"] != "fixture/shared" or request.get("stream") is not True:
+            return self.reject("expected streaming request for the shared model")
+        if tools != [server.tool]:
+            return self.reject("expected only the built-in file reader")
+        results = [m for m in request["messages"] if m["role"] == "tool"]
+        if server.calls == [("decision", tier)] and not results:
+            server.calls.append((tier, "start"))
+            key = "file_path" if server.tool == "Read" else "path"
+            arguments = json.dumps({key: str(server.file)})
+            call = {
+                "index": 0,
+                "id": "call_read",
+                "type": "function",
+                "function": {"name": server.tool, "arguments": arguments},
+            }
+            return self.stream(chat, request["model"], call=call)
+        if server.calls != [("decision", tier), (tier, "start")]:
+            return self.reject(f"unexpected turn or changed provider ({tier})")
+        if len(results) != 1 or server.marker not in str(results[0]["content"]):
+            return self.reject("missing or incorrect file result")
+        server.calls.append((tier, "read"))
+        self.stream(chat, request["model"], text="READ_OK")
+
     def classify(self, request, authorized):
         state = request["state"]
         private = "private system message" in state
         bounded = bool(state) and len(state.encode()) <= STATE_LIMIT
-        self.server.calls.append(("decision", authorized and bounded and not private))
+        if not authorized or not bounded or private:
+            return self.reject("invalid classifier credentials or state")
+        choice = "advanced" if state.startswith("hard") else "standard"
+        self.server.calls.append(("decision", choice))
         if state == "offline":
             self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        choice = "advanced" if state.startswith("hard") else "standard"
         self.send_json(
             {
                 "model": request["model"],
@@ -135,10 +173,20 @@ class Provider(BaseHTTPRequestHandler):
         key = self.server.key
         leak = key in str(self.headers) or key.encode() in raw or key in self.path
         if path == "/v1/systemone":
+            if self.server.marker:
+                if self.server.marker.encode() in raw:
+                    return self.reject("file result leaked to classifier")
+                if self.server.calls:
+                    return self.reject("tool continuation called classifier again")
             self.classify(
                 request, bearer == ["Bearer decision-only"] and not api_key and not leak
             )
             return
+        if path in READ_ROUTES and self.server.marker:
+            tier = READ_ROUTES[path]
+            if bearer != [f"Bearer {tier}-only"] or api_key or leak:
+                return self.reject(f"invalid {tier} provider credentials")
+            return self.read_turn(request, tier)
         if path == "/v1/responses":
             auth_ok = bearer == ["Bearer responses-only"] and not api_key
             handler = responses
@@ -177,10 +225,13 @@ class Provider(BaseHTTPRequestHandler):
             self.server.calls.append("missing prompt or streaming flag")
         else:
             self.server.calls.append((path, request["model"]))
+        self.stream(handler, request["model"])
+
+    def stream(self, handler, model, **kwargs):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for sequence, part in enumerate(handler(request["model"])):
+        for sequence, part in enumerate(handler(model, **kwargs)):
             if handler is responses:
                 part["sequence_number"] = sequence
             if handler is not chat:
@@ -203,7 +254,7 @@ def sandbox(port, server=False):
     return ["/usr/bin/sandbox-exec", "-p", profile]
 
 
-def prepare(root, provider, env):
+def prepare(router, root, provider, env):
     tests = Path(__file__).resolve().parent
     sources = tests.parent / "Sources"
     helper = root / "prepare"
@@ -233,7 +284,19 @@ def prepare(root, provider, env):
             cwd=root,
             env=env,
         )
-    return ports, json.loads(keys)
+    port, _, _, metrics = ports
+    flags = f"--gateway standalone --metrics-bind {HOST} --metrics-port {metrics}"
+    command = sandbox(provider.server_port, server=True)
+    command.extend([router, *flags.split(), "--config"])
+    settings = dict(
+        env,
+        **json.loads(keys),
+        VLLM_SR_CONFIG_BASE_DIR=str(root),
+        SR_LOG_LEVEL="error",
+        VSR_DESKTOP_GATEWAY_KEY=provider.key,
+        VLLM_SR_DASHBOARD_RECIPE_TOKEN=secrets.token_hex(32),
+    )
+    return port, command, settings
 
 
 def status(port, path):
@@ -248,21 +311,10 @@ def status(port, path):
 
 
 @contextmanager
-def gateway(router, root, provider, env):
-    (port, _, _, metrics), keys = prepare(root, provider, env)
-    flags = f"--gateway standalone --metrics-bind {HOST} --metrics-port {metrics}"
-    command = sandbox(provider.server_port, server=True)
-    command.extend([router, *flags.split(), "--config", "config.yaml"])
-    settings = dict(
-        env,
-        **keys,
-        VLLM_SR_CONFIG_BASE_DIR=str(root),
-        SR_LOG_LEVEL="error",
-        VSR_DESKTOP_GATEWAY_KEY=provider.key,
-        VLLM_SR_DASHBOARD_RECIPE_TOKEN=secrets.token_hex(32),
-    )
+def gateway(root, prepared, config):
+    port, command, settings = prepared
     with subprocess.Popen(
-        command, cwd=root, env=settings, stdout=subprocess.DEVNULL
+        [*command, config], cwd=root, env=settings, stdout=subprocess.DEVNULL
     ) as proc:
         try:
             deadline = time.monotonic() + 20
@@ -310,7 +362,7 @@ def routing(port, provider):
                     f"Unexpected response for {expected}: {result.status}"
                 )
         if provider.calls != [
-            ("decision", True),
+            ("decision", "advanced" if prompt.startswith("hard") else "standard"),
             (path, expected),
         ]:
             raise AssertionError(
@@ -319,6 +371,24 @@ def routing(port, provider):
     print(
         "PASS automatic routing, state limit, credential isolation and offline fallback"
     )
+
+
+def claude(root):
+    flags = ["--bare", "--print", "--strict-mcp-config", "--no-session-persistence"]
+    return [root / "state/claude-vsr", *flags]
+
+
+def pi(root):
+    return [
+        root / "state/pi-vsr",
+        "--offline",
+        "--no-extensions",
+        "--no-skills",
+        "--no-mcp",
+        "--no-session",
+        "--no-context-files",
+        "--no-approve",
+    ]
 
 
 def clients(args, root):
@@ -347,51 +417,64 @@ def clients(args, root):
         ]
         yield command, ("/v1/responses", "fixture/code"), "CODEX_OK"
     if args.claude:
-        flags = ["--bare", "--print", "--strict-mcp-config", "--no-session-persistence"]
-        command = [root / "state/claude-vsr", *flags, "--tools", ""]
+        command = [*claude(root), "--tools", ""]
         command.extend(["--system-prompt", "Respond with a single token."])
         yield command, ("/v1/messages", "fixture/assistant"), "CLAUDE_OK"
     if args.pi:
-        command = [
-            root / "state/pi-vsr",
-            "--offline",
-            "--no-extensions",
-            "--no-skills",
-            "--no-mcp",
-            "--no-session",
-            "--no-context-files",
-            "--no-approve",
-            "--no-tools",
-            "-p",
-        ]
+        command = [*pi(root), "--no-tools", "-p"]
         yield command, ("/v1/chat/completions", "fixture/pi"), "PI_OK"
 
 
-def probe(command, workspace, env, provider, expected, output):
+def read_clients(args, root):
+    if args.claude:
+        command = [*claude(root), "--tools", "Read", "--allowedTools", "Read"]
+        command.extend(["--system-prompt", "Read the test file using only Read."])
+        yield command, "Read"
+    if args.pi:
+        yield [*pi(root), "--tools", "read", "-p"], "read"
+
+
+def probe(port, workspace, env, provider, command, expected, output, prompt=PROMPT):
+    name = Path(command[0]).name
     provider.calls.clear()
     with subprocess.Popen(
-        [*command, PROMPT],
+        [*sandbox(port), *command, prompt],
         env=env,
         cwd=workspace,
         text=True,
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     ) as cli:
         try:
-            reply, errors = cli.communicate(timeout=35)
+            reply, _ = cli.communicate(timeout=35)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             # The npm Codex launcher has its own native child.
             with suppress(ProcessLookupError):
                 os.killpg(cli.pid, signal.SIGKILL)
             raise
-    if cli.returncode or reply.strip() != output or provider.calls != [expected]:
+    if cli.returncode or reply.strip() != output or provider.calls != expected:
         raise AssertionError(
-            f"Expected {output} from {expected}, observed {provider.calls!r}, "
-            f"exit {cli.returncode}, output {reply!r}\n{errors}"
+            f"{name} expected {output} from {expected}, observed {provider.calls!r}, "
+            f"exit {cli.returncode}, output matched: {reply.strip() == output}"
         )
-    print("PASS", output, *expected)
+    print("PASS", name, output, *expected)
+
+
+def read_probes(args, root, port, workspace, client, provider):
+    provider.file = workspace / "example.txt"
+    for command, tool in read_clients(args, root):
+        provider.tool = tool
+        for level, tier in [("hard", "advanced"), ("routine", "standard")]:
+            # Keep the prompts distinct for the decision cache. Never put the marker in a prompt.
+            prompt = f"{level} read of example.txt using {command[0].name}"
+            provider.marker = secrets.token_hex(16)
+            provider.file.write_text(provider.marker + "\n")
+            expected = [("decision", tier), (tier, "start"), (tier, "read")]
+            probe(
+                port, workspace, client, provider, command, expected, "READ_OK", prompt
+            )
 
 
 def main():
@@ -418,12 +501,12 @@ def main():
         }
         provider = stack.enter_context(ThreadingHTTPServer((HOST, 0), Provider))
         provider.calls = []
+        provider.marker = None
         provider.clients = selected
         provider.key = secrets.token_hex(32)
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)
-        port = stack.enter_context(gateway(args.router.resolve(), root, provider, env))
-        routing(port, provider)
+        prepared = prepare(args.router.resolve(), root, provider, env)
         # Do not inherit any account, client, proxy, hook or provider settings.
         client = dict(
             env,
@@ -434,10 +517,14 @@ def main():
             DISABLE_AUTOUPDATER="1",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
         )
-        for command, expected, output in clients(args, root):
-            probe(
-                sandbox(port) + command, workspace, client, provider, expected, output
-            )
+        with gateway(root, prepared, "config.yaml") as port:
+            routing(port, provider)
+            for command, expected, output in clients(args, root):
+                probe(port, workspace, client, provider, command, [expected], output)
+
+        if args.claude or args.pi:
+            with gateway(root, prepared, "tools.yaml") as port:
+                read_probes(args, root, port, workspace, client, provider)
 
 
 if __name__ == "__main__":

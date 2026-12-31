@@ -29,8 +29,23 @@ struct ClientIntegration {
         if CommandLine.arguments.contains("--pi") { _ = try bridge.installPiLauncher() }
         let config = try RouterConfig.render(settings, ports: ports)
         try config.write(to: root.appendingPathComponent("config.yaml"), options: .withoutOverwriting)
-        let keys = [responses.keyVariable: "responses-only", messages.keyVariable: "messages-only",
+        var keys = [responses.keyVariable: "responses-only", messages.keyVariable: "messages-only",
                     chat.keyVariable: "chat-only", "VSR_APP_KEY": "decision-only"]
+        if CommandLine.arguments.contains("--claude") || CommandLine.arguments.contains("--pi") {
+            // Both automatic targets serve the same ID. Only the path and key distinguish them.
+            let first = Provider(name: "First", baseURL: endpoint + "/one/v1",
+                                 models: ["fixture/shared"], requiresKey: true)
+            let second = Provider(name: "Second", baseURL: endpoint + "/two/v1",
+                                  models: first.models, requiresKey: true)
+            var tools = DesktopSettings(providers: [first, second], routes: [.desktop: .automatic])
+            tools.standard = tools.models[0]
+            tools.advanced = tools.models[1]
+            tools.decisionEndpoint = settings.decisionEndpoint
+            let config = try RouterConfig.render(tools, ports: ports)
+            try config.write(to: root.appendingPathComponent("tools.yaml"), options: .withoutOverwriting)
+            keys[first.keyVariable] = "standard-only"
+            keys[second.keyVariable] = "advanced-only"
+        }
         FileHandle.standardOutput.write(try JSONEncoder().encode(keys))
     }
 }
