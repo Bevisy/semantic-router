@@ -126,14 +126,25 @@ final class RouterRuntime {
         defer { try? output.close() }
         child.standardOutput = output
         child.standardError = output
-        child.standardInput = FileHandle.nullDevice
-        child.executableURL = resources.appendingPathComponent(name)
+        // Process gives each helper a process group. Verify that isolation
+        // before starting a credential-free reader in the same group. The
+        // app alone holds the write end, so even SIGKILL delivers EOF. Using
+        // group 0 avoids stale PIDs, and exec preserves the listener's PID.
+        let lifetime = Pipe()
+        child.standardInput = lifetime
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
         child.currentDirectoryURL = state
-        child.arguments = ["--config", configFile.path] + arguments
+        let launch = """
+        [ "$(/bin/ps -o pgid= -p "$$")" -eq "$$" ] || exit 1
+        /usr/bin/env -i /bin/sh -c 'read -r end; kill -KILL 0' <&0 &
+        exec "$@" </dev/null
+        """
+        child.arguments = ["-c", launch, name, resources.appendingPathComponent(name).path, "--config", configFile.path] + arguments
         child.environment = environment.merging([
             "HOME": state.path, "TMPDIR": state.path, "PATH": "/usr/bin:/bin", "VLLM_SR_GATEWAY": "standalone",
         ]) { _, value in value }
         child.terminationHandler = { [weak self] finished in
+            try? lifetime.fileHandleForWriting.close()
             Task { @MainActor in
                 guard let self, let active = self.run, active.shutdown == nil,
                       finished === active.router || finished === active.dashboard else { return }

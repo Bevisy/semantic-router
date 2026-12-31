@@ -8,9 +8,12 @@ struct RuntimeChecks {
     private static let manager = FileManager.default
 
     static func main() async throws {
-        guard CommandLine.arguments.count == 2 else { throw DesktopError("Usage: RuntimeChecks RESOURCES") }
-        let resources = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-        let temp = manager.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("desktop-test-" + UUID().uuidString)
+        let args = CommandLine.arguments
+        let crash = args.count == 4 && args[2] == "--crash-on-ready"
+        guard args.count == 2 || crash else { throw DesktopError("Usage: RuntimeChecks RESOURCES") }
+        let resources = URL(fileURLWithPath: args[1], isDirectory: true)
+        let root = crash ? URL(fileURLWithPath: args[3], isDirectory: true) : manager.temporaryDirectory
+        let temp = root.resolvingSymlinksInPath().appendingPathComponent("desktop-test-" + UUID().uuidString)
         defer { try? manager.removeItem(at: temp) }
 
         let sockets = try (0..<5).map { try Reservation(listening: $0 == 0) }
@@ -40,9 +43,17 @@ struct RuntimeChecks {
             try check(!manager.fileExists(atPath: config.path), "occupied port touched state")
             sockets.prefix(4).forEach { $0.release() }
             try await runtime.start(config: fixed, secrets: secrets, adminPassword: admin)
-            try check(runtime.isRunning && children().count == 2, "both helpers must be running")
-            try check(runtime.ownsDashboardPort(), "unexpected Dashboard PID")
+            let processes = try helperTree()
+            try check(runtime.isRunning && runtime.ownsDashboardPort(), "unexpected Dashboard PID")
             try await checkLogin(ports.dashboard, admin)
+            if crash {
+                try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(processes))
+                kill(getpid(), SIGKILL)
+                throw DesktopError("Could not interrupt the test owner.")
+            }
+            // Keep a separate stack live to catch cross-instance signals.
+            try await checkOwnerCrash(resources, temp)
+            try check(try helperTree() == processes, "owner crash affected another stack")
             for (requested, expected) in [(0, 1), (100, 25)] {
                 let data = try await runtime.recentReplays(limit: requested)
                 let replay = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -77,6 +88,7 @@ struct RuntimeChecks {
             try check(try Data(contentsOf: config) == edited, "overwrote another writer's edit")
             await runtime.stop()
             await runtime.stop()
+            try await checkExit(processes, "shutdown")
             try check(!runtime.isRunning && children().isEmpty, "shutdown left a helper running")
             try check(!runtime.ownsDashboardPort(), "Dashboard still appears reachable")
             try await refused("offline replay") { _ = try await runtime.recentReplays(limit: 3) }
@@ -89,13 +101,13 @@ struct RuntimeChecks {
             let next = UUID().uuidString
             try await runtime.start(config: fixed, secrets: secrets, adminPassword: next)
             try await checkLogin(ports.dashboard, next)
+            let restarted = try helperTree()
             guard let child = children().first, kill(child, SIGKILL) == 0 else { throw DesktopError("No child to interrupt.") }
-            let deadline = ContinuousClock.now + .seconds(8)
-            while !children().isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            try await checkExit(restarted, "helper crash")
             try check(!runtime.isRunning && children().isEmpty, "unexpected exit left a sibling running")
             await runtime.stop()
             try checkState(temp, secrets: Array(secrets.values) + [next])
-            print("PASS desktop ownership, authentication, activation, stale writes, restart and shutdown")
+            print("PASS desktop ownership, authentication, activation, stale writes, restart, shutdown and owner crash")
         } catch {
             await runtime.stop()
             throw error
@@ -111,9 +123,43 @@ struct RuntimeChecks {
         throw DesktopError("Unexpected success: " + scenario)
     }
 
-    private static func children() -> Set<pid_t> {
+    private static func checkOwnerCrash(_ resources: URL, _ temp: URL) async throws {
+        let owner = Process()
+        let report = Pipe()
+        owner.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        owner.arguments = [resources.path, "--crash-on-ready", temp.path]
+        owner.standardOutput = report
+        try owner.run()
+        owner.waitUntilExit()
+        try check(owner.terminationReason == .uncaughtSignal && owner.terminationStatus == SIGKILL, "owner did not crash")
+        let data = try report.fileHandleForReading.readToEnd() ?? Data()
+        try await checkExit(JSONDecoder().decode(Set<pid_t>.self, from: data), "owner crash")
+    }
+
+    private static func checkExit(_ processes: Set<pid_t>, _ scenario: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while processes.contains(where: { getpgid($0) >= 0 }) {
+            try check(ContinuousClock.now < deadline, scenario + " left a helper or lifetime reader running")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private static func helperTree() throws -> Set<pid_t> {
+        let helpers = children()
+        try check(helpers.count == 2, "both helpers must be running")
+        var processes = helpers
+        for helper in helpers {
+            let readers = children(helper)
+            try check(getpgid(helper) == helper && readers.count == 1 && readers.allSatisfy { getpgid($0) == helper },
+                      "missing isolated lifetime reader")
+            processes.formUnion(readers)
+        }
+        return processes
+    }
+
+    private static func children(_ parent: pid_t = getpid()) -> Set<pid_t> {
         var list = [pid_t](repeating: 0, count: 8)
-        let count = list.withUnsafeMutableBytes { proc_listchildpids(getpid(), $0.baseAddress, Int32($0.count)) }
+        let count = list.withUnsafeMutableBytes { proc_listchildpids(parent, $0.baseAddress, Int32($0.count)) }
         return Set(list.prefix(max(0, Int(count))).filter { $0 > 1 })
     }
 
