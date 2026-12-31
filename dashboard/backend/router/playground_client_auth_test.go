@@ -80,65 +80,9 @@ entrypoints:
 	if err := os.WriteFile(configPath, []byte(document), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dbPath := filepath.Join(dir, "auth.db")
-	store, err := auth.NewStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	svc := auth.NewService(store, "playground-test-jwt-signing", 1)
-	password := "playground-test-password"
-	hash, err := svc.HashPassword(password)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	newSession := func(name, role string, override *bool) string {
-		t.Helper()
-		email := name + "@example.invalid"
-		user, err := store.CreateUser(t.Context(), email, name, hash, role, "active")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if override != nil {
-			if _, overrideErr := db.Exec(`INSERT INTO user_permissions(user_id, permission_key, allowed) VALUES (?, ?, ?)`, user.ID, auth.PermPlaygroundProtected, *override); overrideErr != nil {
-				t.Fatal(overrideErr)
-			}
-		}
-		token, _, err := svc.Login(t.Context(), email, password)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
-	admin := newSession("admin", auth.RoleAdmin, nil)
-	allowed, denied := true, false
-	reader := newSession("reader", auth.RoleRead, &allowed)
-	restrictedAdmin := newSession("restricted", auth.RoleAdmin, &denied)
 	cfg := &config.Config{EnvoyURL: upstream.URL, RouterAPIURL: upstream.URL, AbsConfigPath: configPath}
-	mux := auth.NewPolicyMux()
-	registerProxyRoutes(mux, cfg, nil, nil, routerProxyCredentialProvider{token: "management-only-token"})
-	mux.Seal()
-	handler := auth.AuthenticateRequest(svc, mux)(mux)
-	request := func(method, path, token, body string) *httptest.ResponseRecorder {
-		t.Helper()
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Cookie", "vsr_session=browser-fixture")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		if body == `{"model":"fast-alias"}` {
-			req.Header.Set("x-vsr-skip-processing", "true")
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, req)
-		return response
-	}
+	proxy := setupPlaygroundProxy(t, cfg)
+	admin, reader, restrictedAdmin, request := proxy.admin, proxy.reader, proxy.restrictedAdmin, proxy.request
 
 	for _, tc := range []struct {
 		name, token, body string
@@ -206,4 +150,225 @@ entrypoints:
 	if response.Code != http.StatusNoContent {
 		t.Fatal("Router denial invalidated the Dashboard session")
 	}
+}
+
+type playgroundProxyFixture struct {
+	admin, reader, restrictedAdmin string
+	request                        func(method, path, token, body string) *httptest.ResponseRecorder
+}
+
+func setupPlaygroundProxy(t *testing.T, cfg *config.Config) playgroundProxyFixture {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "auth.db")
+	store, err := auth.NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	svc := auth.NewService(store, "playground-test-jwt-signing", 1)
+	password := "playground-test-password"
+	hash, err := svc.HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	newSession := func(name, role string, override *bool) string {
+		t.Helper()
+		email := name + "@example.invalid"
+		user, err := store.CreateUser(t.Context(), email, name, hash, role, "active")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if override != nil {
+			if _, overrideErr := db.Exec(`INSERT INTO user_permissions(user_id, permission_key, allowed) VALUES (?, ?, ?)`, user.ID, auth.PermPlaygroundProtected, *override); overrideErr != nil {
+				t.Fatal(overrideErr)
+			}
+		}
+		token, _, err := svc.Login(t.Context(), email, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	admin := newSession("admin", auth.RoleAdmin, nil)
+	allowed, denied := true, false
+	reader := newSession("reader", auth.RoleRead, &allowed)
+	restrictedAdmin := newSession("restricted", auth.RoleAdmin, &denied)
+	mux := auth.NewPolicyMux()
+	registerProxyRoutes(mux, cfg, nil, nil, routerProxyCredentialProvider{token: "management-only-token"})
+	mux.Seal()
+	handler := auth.AuthenticateRequest(svc, mux)(mux)
+	request := func(method, path, token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", "vsr_session=browser-fixture")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body == `{"model":"fast-alias"}` {
+			req.Header.Set("x-vsr-skip-processing", "true")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		return response
+	}
+	return playgroundProxyFixture{admin: admin, reader: reader, restrictedAdmin: restrictedAdmin, request: request}
+}
+
+func TestPlaygroundDesktopGateway(t *testing.T) {
+	const fixtureKey = "desktop-listener-fixture"
+	t.Setenv("DASHBOARD_DESKTOP_MODE", "true")
+	t.Setenv("VLLM_SR_GATEWAY", "standalone")
+	t.Setenv("VLLM_SR_PORT_OFFSET", "0")
+	t.Setenv(playgroundKeyEnvs, "VSR_DESKTOP_GATEWAY_KEY")
+	t.Setenv("VSR_DESKTOP_GATEWAY_KEY", fixtureKey)
+
+	unexpected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("request reached a different listener")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer unexpected.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("x-vsr-skip-processing") != "" {
+			t.Error("browser credentials or bypass headers reached the gateway")
+		}
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+fixtureKey {
+			t.Error("gateway received an unexpected credential")
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"fast-alias","routing":{"api":"chat","selectable":true}},{"id":"other","routing":{"api":"chat","selectable":true}}]}`)
+		case "/v1/chat/completions":
+			var body struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error("invalid upstream request")
+			}
+			if body.Model == "redirect" {
+				w.Header().Set("Location", unexpected.URL)
+				http.Error(w, fixtureKey, http.StatusTemporaryRedirect)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Error("request reached an unexpected path")
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := &config.Config{EnvoyURL: upstream.URL, RouterAPIURL: upstream.URL, AbsConfigPath: filepath.Join(t.TempDir(), "runtime.yaml"), ReadonlyMode: true}
+	writeConfig := func(gateway *httptest.Server) {
+		t.Helper()
+		document := fmt.Sprintf(`version: v0.5
+listeners: [{address: 127.0.0.1, port: %d, api_keys: ["${VSR_DESKTOP_GATEWAY_KEY}"]}]
+entrypoints:
+  - model_names: [fast-alias]
+  - api: chat
+    model_names: [second, redirect]
+  - api: systemone
+    model_names: [native]
+`, gateway.Listener.Addr().(*net.TCPAddr).Port)
+		if err := os.WriteFile(cfg.AbsConfigPath, []byte(document), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(upstream)
+	proxy := setupPlaygroundProxy(t, cfg)
+	checkChat := func(token, model string, status int) {
+		t.Helper()
+		response := proxy.request(http.MethodPost, playgroundChatPath, token, `{"model":"`+model+`"}`)
+		if response.Code != status || response.Header().Get("Location") != "" ||
+			strings.Contains(response.Body.String(), fixtureKey) || strings.Contains(fmt.Sprint(response.Header()), fixtureKey) {
+			t.Fatalf("chat %q returned %d, want %d and no redirect or credential", model, response.Code, status)
+		}
+	}
+	checkChat("", "fast-alias", http.StatusUnauthorized)
+	checkChat(proxy.reader, "fast-alias", http.StatusForbidden)
+	checkChat(proxy.restrictedAdmin, "fast-alias", http.StatusForbidden)
+	checkChat(proxy.admin, "fast-alias", http.StatusNoContent)
+	checkChat(proxy.admin, "second", http.StatusNoContent)
+	checkChat(proxy.admin, "redirect", http.StatusBadGateway)
+	checkChat(proxy.admin, "native", http.StatusForbidden)
+	checkChat(proxy.admin, "unknown", http.StatusForbidden)
+
+	for _, token := range []string{proxy.admin, proxy.reader} {
+		response := proxy.request(http.MethodGet, playgroundModelsPath, token, "")
+		var catalog publicmodels.OpenAIModelList
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &catalog) != nil || strings.Contains(response.Body.String(), fixtureKey) {
+			t.Fatal("unexpected protected model response")
+		}
+		if token == proxy.admin && (len(catalog.Data) != 1 || catalog.Data[0].ID != "fast-alias") || token == proxy.reader && len(catalog.Data) != 0 {
+			t.Fatal("protected catalog did not filter aliases or permissions")
+		}
+	}
+
+	t.Setenv(playgroundKeyEnvs, "UNRELATED_KEY")
+	checkChat(proxy.admin, "fast-alias", http.StatusServiceUnavailable)
+	t.Setenv(playgroundKeyEnvs, "VSR_DESKTOP_GATEWAY_KEY")
+	writeConfig(unexpected)
+	checkChat(proxy.admin, "fast-alias", http.StatusBadGateway)
+	if response := proxy.request(http.MethodGet, playgroundModelsPath, proxy.admin, ""); response.Code != http.StatusBadGateway {
+		t.Fatal("protected catalog accepted a changed port")
+	}
+	writeConfig(upstream)
+	t.Setenv("DASHBOARD_DESKTOP_MODE", "")
+	checkChat(proxy.admin, "second", http.StatusUnauthorized)
+}
+
+func TestPlaygroundDesktopRejectsUnexpectedConfiguration(t *testing.T) {
+	t.Setenv("DASHBOARD_DESKTOP_MODE", "true")
+	t.Setenv("VLLM_SR_GATEWAY", "standalone")
+	t.Setenv("VLLM_SR_PORT_OFFSET", "0")
+	const endpoint = "http://127.0.0.1:8899"
+	const document = `listeners: [{address: 127.0.0.1, port: 8899, api_keys: ["${VSR_DESKTOP_GATEWAY_KEY}"]}]
+entrypoints:
+  - model_names: [fast]
+`
+	cfg := &config.Config{EnvoyURL: endpoint, ReadonlyMode: true, AbsConfigPath: filepath.Join(t.TempDir(), "runtime.yaml")}
+	check := func(target, data string) {
+		t.Helper()
+		cfg.EnvoyURL = target
+		if err := os.WriteFile(cfg.AbsConfigPath, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if target, policies, err := readPlaygroundGateway(cfg); err == nil || target != nil || policies != nil {
+			t.Fatal("accepted unexpected desktop configuration")
+		}
+	}
+	for _, target := range []string{
+		"", "http://:8899", "http://localhost:8899", "http://example.invalid:8899", "http://127.0.0.1", "https://127.0.0.1:8899",
+		"http://user@127.0.0.1:8899", endpoint + "/", endpoint + "/v1", endpoint + "?next=1", endpoint + "#fragment",
+	} {
+		check(target, document)
+	}
+	for _, change := range [][2]string{
+		{"address: 127.0.0.1, ", ""},
+		{"127.0.0.1", "0.0.0.0"},
+		{"127.0.0.1", "example.invalid"},
+		{"port: 8899", "port: 8899, tls: {}"},
+		{"port: 8899", "port: 8899, api_key_files: [local]"},
+		{"VSR_DESKTOP_GATEWAY_KEY", "OTHER_KEY"},
+		{"api_keys: [", "api_keys: [other, "},
+		{"listeners: [", "listeners: [{port: 8898}, "},
+		{"model_names: [fast]", "model_names: [fast]\n    client_auth: {type: bearer_api_key, api_key_envs: [OTHER_KEY]}"},
+		{"model_names: [fast]", "model_names: []"},
+	} {
+		check(endpoint, strings.Replace(document, change[0], change[1], 1))
+	}
+	t.Setenv("VLLM_SR_PORT_OFFSET", "1")
+	check(endpoint, document)
+	t.Setenv("VLLM_SR_PORT_OFFSET", "0")
+	t.Setenv("VLLM_SR_GATEWAY", "extproc")
+	check(endpoint, document)
+	t.Setenv("VLLM_SR_GATEWAY", "standalone")
+	cfg.ReadonlyMode = false
+	check(endpoint, document)
 }

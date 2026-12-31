@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -27,6 +28,7 @@ const (
 	playgroundErrorHeader          = "X-VSR-Playground-Error"
 	playgroundUpstreamUnauthorized = "upstream-unauthorized"
 	playgroundKeyEnvs              = "DASHBOARD_PLAYGROUND_CLIENT_KEY_ENVS"
+	desktopPlaygroundKeyEnv        = "VSR_DESKTOP_GATEWAY_KEY"
 )
 
 type playgroundDispatchKey struct{}
@@ -37,6 +39,29 @@ type playgroundDispatch struct {
 }
 
 type playgroundClientPolicies map[string]*routerconfig.EntrypointClientAuth
+
+func desktopPlaygroundEnabled() bool {
+	return os.Getenv("DASHBOARD_DESKTOP_MODE") == "true"
+}
+
+// Only the read-only desktop host can opt into using its standalone listener
+// key. Neither the key variable nor the destination may be selected by YAML.
+func desktopPlaygroundPolicy(cfg *config.Config, target *url.URL, raw *yaml.Node) (*routerconfig.EntrypointClientAuth, error) {
+	invalid := errors.New("desktop Playground listener is unavailable")
+	var listeners []routerconfig.Listener
+	if !cfg.ReadonlyMode || os.Getenv("VLLM_SR_GATEWAY") != "standalone" || raw.Decode(&listeners) != nil || len(listeners) != 1 {
+		return nil, invalid
+	}
+	listener := listeners[0]
+	expected := "http://127.0.0.1:" + strconv.Itoa(listener.Port)
+	if cfg.EnvoyURL != expected || target.String() != expected || listener.Address != "127.0.0.1" || listener.TLS != nil ||
+		len(listener.APIKeyFiles) != 0 || len(listener.APIKeys) != 1 || listener.APIKeys[0] != "${"+desktopPlaygroundKeyEnv+"}" {
+		return nil, invalid
+	}
+	return &routerconfig.EntrypointClientAuth{
+		Type: routerconfig.ClientAuthBearerAPIKey, APIKeyEnvs: []string{desktopPlaygroundKeyEnv},
+	}, nil
+}
 
 // Read the same file once for listener and key selection. The Router continues
 // to enforce the policy of its active runtime configuration.
@@ -51,26 +76,44 @@ func readPlaygroundGateway(cfg *config.Config) (*url.URL, playgroundClientPolici
 	}
 	var document struct {
 		Entrypoints []routerconfig.CanonicalEntrypoint `yaml:"entrypoints"`
+		Listeners   yaml.Node                          `yaml:"listeners"`
 	}
 	if err := yaml.Unmarshal(data, &document); err != nil {
 		return nil, nil, errors.New("runtime entrypoints are unavailable")
 	}
+	var desktopPolicy *routerconfig.EntrypointClientAuth
+	if desktopPlaygroundEnabled() {
+		desktopPolicy, err = desktopPlaygroundPolicy(cfg, target, &document.Listeners)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	policies := make(playgroundClientPolicies)
 	seen := make(map[string]bool)
 	for _, entrypoint := range document.Entrypoints {
+		policy := entrypoint.ClientAuth
+		if desktopPolicy != nil {
+			if policy != nil {
+				return nil, nil, errors.New("desktop Playground does not accept entrypoint credentials")
+			}
+			policy = desktopPolicy
+		}
 		if entrypoint.API != "" && entrypoint.API != routerconfig.ChatAPI {
 			continue
 		}
 		for _, name := range entrypoint.ModelNames {
 			name = strings.TrimSpace(name)
-			if seen[name] {
+			if seen[name] || (desktopPolicy != nil && name == "") {
 				return nil, nil, errors.New("runtime entrypoint names are ambiguous")
 			}
 			seen[name] = true
-			if entrypoint.ClientAuth != nil {
-				policies[name] = entrypoint.ClientAuth
+			if policy != nil {
+				policies[name] = policy
 			}
 		}
+	}
+	if desktopPolicy != nil && len(policies) == 0 {
+		return nil, nil, errors.New("desktop Playground chat entrypoints are unavailable")
 	}
 	return target, policies, nil
 }
@@ -175,6 +218,10 @@ func authorizePlaygroundModel(w http.ResponseWriter, r *http.Request, policies p
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	policy := policies[model]
 	if policy == nil {
+		if desktopPlaygroundEnabled() {
+			http.Error(w, "This model is unavailable in Playground", http.StatusForbidden)
+			return "", false
+		}
 		return "", true
 	}
 	if !canUsePlaygroundKeys(r) {
@@ -226,6 +273,18 @@ func playgroundRequestedModel(body []byte) (string, error) {
 func markPlaygroundUpstreamResponse(response *http.Response) {
 	response.Header.Del(playgroundErrorHeader)
 	response.Header.Del("Set-Cookie")
+	// The proxy does not follow redirects. Do not pass one to the desktop
+	// browser either, where it could resend a chat to a different listener.
+	if desktopPlaygroundEnabled() && response.StatusCode >= 300 && response.StatusCode < 400 {
+		_ = response.Body.Close()
+		response.StatusCode = http.StatusBadGateway
+		response.Status = "502 Bad Gateway"
+		response.Body = http.NoBody
+		response.ContentLength = 0
+		response.Trailer = nil
+		response.Header = http.Header{"Cache-Control": {"no-store"}}
+		return
+	}
 	if response.StatusCode != http.StatusUnauthorized {
 		return
 	}
