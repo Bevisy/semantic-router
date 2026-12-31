@@ -41,6 +41,7 @@ struct DesktopSettings: Codable, Equatable {
     var decisionEndpoint = "https://app.vllm-sr.ai/v1/systemone"
     var decisionModel = "vllm-sr/mobius-1"
     var decisionRequiresKey = true
+    var startOnOpen = false
     var models: [ModelRef] {
         providers.filter(\.enabled).flatMap { provider in
             provider.models.map { ModelRef(provider: provider.id, model: $0) }
@@ -50,6 +51,15 @@ struct DesktopSettings: Codable, Equatable {
         routes[client] ?? routes[.desktop] ?? models.first.map(Route.fixed)
     }
     var usesDecision: Bool { Client.allCases.contains { route(for: $0) == .automatic } }
+    var decisionReady: Bool {
+        guard let standard, let advanced else { return false }
+        return standard != advanced && models.contains(standard) && models.contains(advanced)
+    }
+
+    func label(for ref: ModelRef) -> String {
+        guard let provider = providers.first(where: { $0.id == ref.provider }) else { return ref.model }
+        return provider.name + " · " + ref.model
+    }
 
     mutating func replaceProviders(_ next: [Provider]) throws {
         var candidate = self

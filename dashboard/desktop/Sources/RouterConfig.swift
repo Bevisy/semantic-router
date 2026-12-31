@@ -8,6 +8,10 @@ enum RouterConfig {
     private static let loopback = "127.0.0.1"
     private static let decisionTimeout = 15_000
 
+    static func validateInactive(_ settings: DesktopSettings, ports: Ports) throws {
+        _ = try Catalog(settings.providers, reserved: [ports.gateway, ports.management, ports.dashboard, ports.metrics])
+    }
+
     // Replays and tool continuations must survive renames and reordering.
     // Include the provider UUID even when two providers serve the same ID.
     static func internalName(_ ref: ModelRef) -> String {
