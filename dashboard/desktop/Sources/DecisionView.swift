@@ -49,7 +49,7 @@ struct DecisionView: View {
                     Label("模型分级", systemImage: "arrow.triangle.branch").font(.headline)
                     Spacer()
                     let auto = Client.allCases.filter { model.settings.route(for: $0) == .automatic }
-                    Text(auto.isEmpty ? "尚未启用" : auto.map(\.title).joined(separator: "、") + " 正在使用")
+                    Text(auto.isEmpty ? "尚未启用" : "适用于" + auto.map(\.title).joined(separator: "、"))
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Divider()
@@ -68,7 +68,7 @@ struct DecisionView: View {
                 }
             }
             Label {
-                Text("启用后，网关会将本轮用户输入的最多 4,096 字节发给上方决策服务。工具结果沿用已有决策。固定模型不调用决策服务。")
+                Text("智能路由会将本轮用户输入的最多 4,096 字节发给上方决策服务。重复输入和工具续接可能复用已有决策。固定模型不调用决策服务。")
                     .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "hand.raised")

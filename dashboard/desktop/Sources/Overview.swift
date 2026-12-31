@@ -121,7 +121,8 @@ struct Overview: View {
                 }
             }
             HStack {
-                Text("修改将在下一次请求生效。").foregroundStyle(.secondary)
+                Text("修改仅影响发往本网关的新请求，不会更改客户端配置。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("接入客户端") { navigation.open(.clients) }
                 Button("配置智能路由") { navigation.open(.decision) }
@@ -134,7 +135,7 @@ struct Overview: View {
             HStack {
                 Text("最近路由").font(.headline)
                 if let history = model.history {
-                    Text("内存中共 \(history.total) 条").foregroundStyle(.secondary)
+                    Text("当前配置共 \(history.total) 条").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("查看请求记录") { navigation.open(.requests) }.disabled(!model.running)
@@ -169,7 +170,7 @@ struct Overview: View {
                 Divider()
                 HStack {
                     Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                    Text(model.running ? "还没有请求。在 Playground 发送一条消息试试。" : "启动网关后，可在这里查看实际选择的模型。")
+                    Text(model.running ? "当前配置还没有请求。可在 Playground 发送一条消息。" : "启动网关后，可在这里查看实际选择的模型。")
                         .foregroundStyle(.secondary)
                     Spacer()
                     if model.running {

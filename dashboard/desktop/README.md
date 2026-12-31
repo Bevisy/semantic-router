@@ -64,9 +64,10 @@ select two distinct model targets. **测试决策** sends a canned Git question.
 **保存分级** makes the pair available for individual clients.
 **保存并设为默认** also enables it for the default route and clients following it.
 
-For each new instruction on an automatic route, the Router sends up to 4,096
-bytes of the current user input to `vllm-sr/mobius-1`. Treat this text as
-data shared with the hosted service. An advanced decision selects the advanced
+For an automatic route, the Router sends up to 4,096 bytes of the current user
+input to `vllm-sr/mobius-1`. Treat this text as data shared with the hosted
+service. Identical classification requests can reuse a cached decision for
+up to ten minutes, even across clients. An advanced decision selects the advanced
 model. An unknown result, error or timeout falls back to the standard model.
 When the Router reports a failed decision, **最近路由** marks that request
 **回退到标准**. Hover over the label for the reason. An HTTP error appears
@@ -117,7 +118,8 @@ startup. Desktop leaves the existing listener alone. The Dashboard uses a
 temporary authenticated WebKit session. Runtime configuration is read-only
 there. Closing the web view discards its browser storage. Replays retain up
 to 500 records in memory, with prompt, request body, response body and tool
-capture disabled. Restarting the gateway clears in-memory records.
+capture disabled. Restarting the gateway or activating a new routing
+configuration can clear those records.
 
 Desktop confirms the active configuration hash after an update. Changing the
 set of active keys restarts the helpers. Switch away from an in-use target
