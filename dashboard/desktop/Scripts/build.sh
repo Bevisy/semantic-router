@@ -80,7 +80,7 @@ xcrun swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos14.0 \
 
 for helper in router dashboard; do
   binary="$resources/$helper"
-  xcrun lipo -verify_arch arm64 "$binary"
+  xcrun lipo "$binary" -verify_arch arm64
   chmod 755 "$binary"
   codesign --force --sign - --identifier "$identifier.$helper" "$binary"
   codesign --verify --strict "$binary"
