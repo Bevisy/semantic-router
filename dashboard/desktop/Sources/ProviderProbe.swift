@@ -9,33 +9,43 @@ struct ProviderIssue: LocalizedError {
 }
 
 struct ProviderDraft {
-    var provider: Provider
+    var provider: Provider {
+        didSet {
+            guard !newKey.isEmpty, oldValue.baseURL != provider.baseURL else { return }
+            let endpoint = Self.keyEndpoint(provider.baseURL)
+            if endpoint == nil || endpoint != Self.keyEndpoint(oldValue.baseURL) {
+                newKey = ""
+            }
+        }
+    }
     var modelText: String
     var skipKey = false
     var newKey = ""
     private let storedKey: String?
-    private let storedOrigin: String?
+    private let storedEndpoint: String?
 
     init(provider: Provider?, storedKey: String?) {
         self.provider = provider ?? Provider(name: "", baseURL: "", models: [])
         modelText = self.provider.models.joined(separator: "\n")
         self.storedKey = provider?.requiresKey == true ? storedKey : nil
-        storedOrigin = ProviderProbe.origin(of: self.provider.baseURL)
+        storedEndpoint = Self.keyEndpoint(self.provider.baseURL)
     }
 
     var baseURL: String {
         get { provider.baseURL }
-        set {
-            let origin = ProviderProbe.origin(of: newValue)
-            if origin == nil || origin != ProviderProbe.origin(of: provider.baseURL) {
-                newKey = ""
-            }
-            provider.baseURL = newValue
-        }
+        set { provider.baseURL = newValue }
     }
 
     var canReuseKey: Bool {
-        storedKey?.isEmpty == false && storedOrigin != nil && storedOrigin == ProviderProbe.origin(of: baseURL)
+        storedKey?.isEmpty == false && storedEndpoint != nil && storedEndpoint == Self.keyEndpoint(baseURL)
+    }
+
+    // A single host may route different base paths to different tenants.
+    private static func keyEndpoint(_ raw: String) -> String? {
+        guard let url = try? ProviderProbe.normalizedURL(raw),
+              let scheme = url.scheme, let host = url.host else { return nil }
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://\(host):\(port)\(url.path(percentEncoded: true))"
     }
 
     var modelIDs: [String] {
@@ -133,11 +143,6 @@ struct ProviderProbe {
             (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
                 && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
         }
-    }
-
-    static func origin(of raw: String) -> String? {
-        guard let url = try? normalizedURL(raw), let scheme = url.scheme, let host = url.host else { return nil }
-        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
     }
 
     func acceptsModel(_ id: String) -> Bool {

@@ -18,19 +18,28 @@ struct ProviderChecks {
         var draft = ProviderDraft(provider: original, storedKey: "fixture")
         precondition(draft.newKey.isEmpty && draft.canReuseKey)
         draft.modelText = " a, org/b:8b，c\n \na"
-        draft.baseURL = "HTTPS://EXAMPLE.INVALID:443/custom/v1/"
+        draft.baseURL = "HTTPS://EXAMPLE.INVALID:443/v1/"
         let (saved, key) = try draft.resolved()
         precondition(saved.id == original.id && saved.name == "Example" && !saved.enabled)
         precondition(saved.models == ["a", "org/b:8b", "c"] && saved.requiresKey && key == "fixture")
-        precondition(saved.baseURL == "https://example.invalid:443/custom/v1")
-        draft.baseURL = "https://example.invalid:8443/v1"
-        precondition(!draft.canReuseKey && (try? draft.resolved()) == nil)
+        precondition(saved.baseURL == "https://example.invalid:443/v1")
+        draft.newKey = "typed-fixture"
+        draft.baseURL = "https://example.invalid"
+        precondition(draft.canReuseKey && draft.newKey == "typed-fixture")
+        for url in ["https://example.invalid/custom/v1", "https://example.invalid/V1",
+                    "https://example.invalid:8443/v1", "https://other.invalid/v1"] {
+            var changed = draft
+            changed.baseURL = url
+            precondition(!changed.canReuseKey && changed.newKey.isEmpty)
+            precondition((try? changed.connection()) == nil && (try? changed.resolved()) == nil)
+        }
+        draft.baseURL = "https://example.invalid/custom/v1"
         draft.newKey = "new-fixture"
         precondition(draft.saveFailure(DesktopError("服务商名称重复。")) == "服务商名称重复。")
         precondition(!draft.saveFailure(DesktopError("error: fixture")).contains("fixture"))
         let (_, replacement) = try draft.resolved()
         precondition(replacement == "new-fixture")
-        draft.baseURL = "https://other.invalid/v1"
+        draft.provider.baseURL = "https://example.invalid/custom/v2"
         precondition(draft.newKey.isEmpty && (try? draft.connection()) == nil)
         draft.skipKey = true
         let (noKey, removed) = try draft.resolved()
@@ -42,6 +51,10 @@ struct ProviderChecks {
         custom.baseURL = "http://127.0.0.1:8000"
         let (created, blank) = try custom.resolved()
         precondition(created.baseURL == "http://127.0.0.1:8000/v1" && blank == nil)
+        custom.baseURL = "http://localhost/tenant/v1/"
+        custom.newKey = "typed-fixture"
+        custom.baseURL = "HTTP://LOCALHOST:80/tenant/v1"
+        precondition(custom.newKey == "typed-fixture")
         custom.newKey = "invalid\nheader"
         precondition((try? custom.connection()) == nil)
         custom.newKey = ""
@@ -103,7 +116,12 @@ struct ProviderChecks {
             precondition(ids == ["a", "org/model:8b"])
             try await target.test(model: ids[1])
         }
-        let local = try ProviderProbe(baseURL: origin, api: .chat, key: nil)
+        var draft = ProviderDraft(provider: nil, storedKey: nil)
+        draft.baseURL = origin + "/nested/v1"
+        draft.newKey = "fixture"
+        draft.baseURL = origin
+        let local = try draft.connection()
+        precondition(local.key == nil)
         let ids = try await local.fetchModels()
         precondition(ids == ["public"])
         let decision = try await probe("/v1/systemone").testDecision(model: "vllm-sr/mobius-1")
