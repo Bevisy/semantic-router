@@ -39,6 +39,7 @@ extension Client {
         case .desktop: "默认模型"
         case .codex: "Codex"
         case .claude: "Claude Code"
+        case .pi: "Pi"
         }
     }
 
@@ -47,6 +48,7 @@ extension Client {
         case .desktop: "square.stack.3d.up"
         case .codex: "terminal"
         case .claude: "chevron.left.forwardslash.chevron.right"
+        case .pi: "function"
         }
     }
 }

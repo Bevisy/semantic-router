@@ -29,7 +29,7 @@ enum Route: Codable, Hashable {
 }
 
 enum Client: String, CaseIterable, Codable {
-    case desktop, codex, claude
+    case desktop, codex, claude, pi
     var alias: String { "vsr/" + rawValue }
 }
 

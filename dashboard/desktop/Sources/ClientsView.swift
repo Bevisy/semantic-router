@@ -5,13 +5,16 @@ struct ClientsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            PageTitle(title: "客户端", detail: "按需创建独立入口。现有 Magpie、Codex 和 Claude Code 默认设置保持不变。")
+            PageTitle(title: "客户端", detail: "按需创建独立入口。现有客户端的默认设置保持不变。")
             client(.codex, connected: model.codexConnected,
                    detail: "创建 vsr-desktop.config.toml，使用独立的 Responses 配置。",
                    command: "codex --profile vsr-desktop")
             client(.claude, connected: model.claudeConnected,
                    detail: "创建专用启动器。启动器使用 Messages 接口，跳过用户和项目设置。",
                    command: quoted(model.storage.directory.appendingPathComponent("claude-vsr")))
+            client(.pi, connected: model.piConnected,
+                   detail: "创建专用启动器，在独立的 Pi 目录中使用 Chat Completions 接口。",
+                   command: quoted(model.storage.directory.appendingPathComponent("pi-vsr")))
             Panel {
                 Label("其他应用", systemImage: "network").font(.headline)
                 Text("支持 Chat Completions、Responses 和 Messages。使用默认入口 vsr/desktop。")

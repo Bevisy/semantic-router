@@ -35,6 +35,7 @@ final class DesktopModel: ObservableObject {
     @Published private(set) var phase = GatewayPhase.stopped
     @Published private(set) var codexConnected = false
     @Published private(set) var claudeConnected = false
+    @Published private(set) var piConnected = false
     @Published private(set) var history: RouteHistory?
     @Published var problem: String?
 
@@ -57,6 +58,7 @@ final class DesktopModel: ObservableObject {
     func refreshClients() {
         codexConnected = bridge.connected
         claudeConnected = bridge.claudeConnected
+        piConnected = bridge.piConnected
     }
 
     func setClient(_ client: Client, connected: Bool) {
@@ -70,6 +72,8 @@ final class DesktopModel: ObservableObject {
             case (.codex, false): try bridge.disconnect()
             case (.claude, true): _ = try bridge.installClaudeLauncher()
             case (.claude, false): try bridge.removeClaudeLauncher()
+            case (.pi, true): _ = try bridge.installPiLauncher()
+            case (.pi, false): try bridge.removePiLauncher()
             case (.desktop, _): break
             }
         } catch {

@@ -1,6 +1,6 @@
 """Offline macOS acceptance test. Supply a built router and opt in to each real CLI.
 
-python3 client_integration.py --router /path/to/router --codex --claude
+python3 client_integration.py --router /path/to/router --claude --pi
 """
 
 import argparse
@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager, suppress
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,45 +24,65 @@ PROMPT = "desktop-loopback-probe"
 
 
 def responses(model):
-    base = dict(id="resp_1", object="response", model=model, created_at=1780000000)
-    message = dict(id="msg_1", type="message", role="assistant")
-    text = dict(type="output_text", text="CODEX_OK", annotations=[])
+    base = {
+        "id": "resp_1",
+        "object": "response",
+        "model": model,
+        "created_at": 1780000000,
+    }
+    message = {"id": "msg_1", "type": "message", "role": "assistant"}
+    text = {"type": "output_text", "text": "CODEX_OK", "annotations": []}
     item = dict(message, status="completed", content=[text])
     opened = dict(base, status="in_progress", output=[])
-    yield dict(type="response.created", response=opened)
+    yield {"type": "response.created", "response": opened}
     added = dict(message, status="in_progress", content=[])
-    yield dict(type="response.output_item.added", output_index=0, item=added)
-    index = dict(output_index=0, item_id=message["id"], content_index=0)
+    yield {"type": "response.output_item.added", "output_index": 0, "item": added}
+    index = {"output_index": 0, "item_id": message["id"], "content_index": 0}
     yield dict(type="response.content_part.added", **index, part=dict(text, text=""))
     yield dict(type="response.output_text.delta", **index, delta=text["text"])
     yield dict(type="response.output_text.done", **index, text=text["text"])
     yield dict(type="response.content_part.done", **index, part=text)
-    yield dict(type="response.output_item.done", output_index=0, item=item)
-    usage = dict(input_tokens=3, output_tokens=2, total_tokens=5)
+    yield {"type": "response.output_item.done", "output_index": 0, "item": item}
+    usage = {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}
     done = dict(base, status="completed", output=[item], usage=usage)
-    yield dict(type="response.completed", response=done)
+    yield {"type": "response.completed", "response": done}
 
 
 def messages(model):
-    start = dict(
-        id="msg_2",
-        type="message",
-        role="assistant",
-        model=model,
-        content=[],
-        stop_reason=None,
-        usage=dict(input_tokens=3, output_tokens=0),
-    )
-    yield dict(type="message_start", message=start)
-    yield dict(
-        type="content_block_start", index=0, content_block=dict(type="text", text="")
-    )
-    delta = dict(type="text_delta", text="CLAUDE_OK")
-    yield dict(type="content_block_delta", index=0, delta=delta)
-    yield dict(type="content_block_stop", index=0)
-    stop = dict(stop_reason="end_turn", stop_sequence=None)
-    yield dict(type="message_delta", delta=stop, usage=dict(output_tokens=2))
-    yield dict(type="message_stop")
+    start = {
+        "id": "msg_2",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [],
+        "stop_reason": None,
+        "usage": {"input_tokens": 3, "output_tokens": 0},
+    }
+    yield {"type": "message_start", "message": start}
+    yield {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "text", "text": ""},
+    }
+    delta = {"type": "text_delta", "text": "CLAUDE_OK"}
+    yield {"type": "content_block_delta", "index": 0, "delta": delta}
+    yield {"type": "content_block_stop", "index": 0}
+    stop = {"stop_reason": "end_turn", "stop_sequence": None}
+    yield {"type": "message_delta", "delta": stop, "usage": {"output_tokens": 2}}
+    yield {"type": "message_stop"}
+
+
+def chat(model):
+    for delta in [{"role": "assistant", "content": "PI_OK"}, {}]:
+        yield {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 1780000000,
+            "model": model,
+            "choices": [
+                {"index": 0, "delta": delta, "finish_reason": None if delta else "stop"}
+            ],
+        }
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -81,6 +102,9 @@ class Provider(BaseHTTPRequestHandler):
         elif path == "/v1/messages":
             auth_ok = api_key == ["messages-only"] and not bearer
             handler = messages
+        elif path == "/v1/chat/completions":
+            auth_ok = bearer == ["Bearer chat-only"] and not api_key
+            handler = chat
         else:
             self.server.calls.append("unexpected provider path")
             self.send_error(404)
@@ -101,9 +125,11 @@ class Provider(BaseHTTPRequestHandler):
         for sequence, part in enumerate(handler(request["model"])):
             if handler is responses:
                 part["sequence_number"] = sequence
-            self.wfile.write(
-                f"event: {part['type']}\ndata: {json.dumps(part)}\n\n".encode()
-            )
+            if handler is not chat:
+                self.wfile.write(f"event: {part['type']}\n".encode())
+            self.wfile.write(f"data: {json.dumps(part)}\n\n".encode())
+        if handler is chat:
+            self.wfile.write(b"data: [DONE]\n\n")
 
 
 def sandbox(port, server=False):
@@ -123,7 +149,13 @@ def prepare(root, provider, env):
     tests = Path(__file__).resolve().parent
     sources = tests.parent / "Sources"
     helper = root / "prepare"
-    flags = "-swift-version 5 -parse-as-library -target arm64-apple-macos14.0".split()
+    flags = [
+        "-swift-version",
+        "5",
+        "-parse-as-library",
+        "-target",
+        "arm64-apple-macos14.0",
+    ]
     files = ["Types.swift", "RouterConfig.swift", "AgentBridge.swift"]
     command = ["swiftc", *flags, *files, tests / "ClientIntegration.swift"]
     subprocess.run([*command, "-o", helper], cwd=sources, check=True)
@@ -139,7 +171,9 @@ def prepare(root, provider, env):
             sock.bind((HOST, 0))
             ports.append(sock.getsockname()[1])
         keys = subprocess.check_output(
-            [helper, str(provider.server_port), *map(str, ports)], cwd=root, env=env
+            [helper, str(provider.server_port), *map(str, ports), *provider.clients],
+            cwd=root,
+            env=env,
         )
     return ports, json.loads(keys)
 
@@ -174,11 +208,11 @@ def gateway(router, root, provider, env):
     ) as proc:
         try:
             deadline = time.monotonic() + 20
-            while status(port, "/ready") != 200:
+            while status(port, "/ready") != HTTPStatus.OK:
                 if proc.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("Router failed to start")
                 time.sleep(0.1)
-            if status(port, "/v1/models") != 401:
+            if status(port, "/v1/models") != HTTPStatus.UNAUTHORIZED:
                 raise AssertionError("Gateway must reject unauthenticated requests")
             yield port
         finally:
@@ -191,24 +225,54 @@ def gateway(router, root, provider, env):
 
 def clients(args, root):
     if args.codex:
-        command = (
-            "codex exec --profile vsr-desktop --strict-config --ephemeral "
-            "--sandbox read-only --skip-git-repo-check --ignore-rules "
-            "--disable hooks --disable plugins --disable shell_snapshot "
-            "-c analytics.enabled=false -c check_for_update_on_startup=false"
-        ).split()
+        command = [
+            "codex",
+            "exec",
+            "--profile",
+            "vsr-desktop",
+            "--strict-config",
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "--ignore-rules",
+            "--disable",
+            "hooks",
+            "--disable",
+            "plugins",
+            "--disable",
+            "shell_snapshot",
+            "-c",
+            "analytics.enabled=false",
+            "-c",
+            "check_for_update_on_startup=false",
+        ]
         yield command, ("/v1/responses", "fixture/code"), "CODEX_OK"
     if args.claude:
-        flags = "--bare --print --strict-mcp-config --no-session-persistence".split()
+        flags = ["--bare", "--print", "--strict-mcp-config", "--no-session-persistence"]
         command = [root / "state/claude-vsr", *flags, "--tools", ""]
         command.extend(["--system-prompt", "Respond with a single token."])
         yield command, ("/v1/messages", "fixture/assistant"), "CLAUDE_OK"
+    if args.pi:
+        command = [
+            root / "state/pi-vsr",
+            "--offline",
+            "--no-extensions",
+            "--no-skills",
+            "--no-mcp",
+            "--no-session",
+            "--no-context-files",
+            "--no-approve",
+            "--no-tools",
+            "-p",
+        ]
+        yield command, ("/v1/chat/completions", "fixture/pi"), "PI_OK"
 
 
 def probe(command, workspace, env, provider, expected, output):
     provider.calls.clear()
     with subprocess.Popen(
-        command + [PROMPT],
+        [*command, PROMPT],
         env=env,
         cwd=workspace,
         text=True,
@@ -237,23 +301,28 @@ def main():
     parser.add_argument("--router", type=Path, required=True)
     parser.add_argument("--codex", action="store_true")
     parser.add_argument("--claude", action="store_true")
+    parser.add_argument("--pi", action="store_true")
     args = parser.parse_args()
-    if not (args.codex or args.claude):
-        parser.error("select --codex and/or --claude")
+    selected = [
+        f"--{name}" for name in ("codex", "claude", "pi") if getattr(args, name)
+    ]
+    if not selected:
+        parser.error("select at least one of --codex, --claude or --pi")
 
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         workspace = root / "work"
         workspace.mkdir()
         (root / "tmp").mkdir()
-        env = dict(
-            HOME=str(root),
-            CFFIXED_USER_HOME=str(root),
-            TMPDIR=str(root / "tmp"),
-            PATH="/usr/bin:/bin",
-        )
+        env = {
+            "HOME": str(root),
+            "CFFIXED_USER_HOME": str(root),
+            "TMPDIR": str(root / "tmp"),
+            "PATH": "/usr/bin:/bin",
+        }
         provider = stack.enter_context(ThreadingHTTPServer((HOST, 0), Provider))
         provider.calls = []
+        provider.clients = selected
         provider.key = secrets.token_hex(32)
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)

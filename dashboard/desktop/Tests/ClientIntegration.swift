@@ -12,18 +12,22 @@ struct ClientIntegration {
                                  models: ["fixture/default", "fixture/code"], requiresKey: true)
         let messages = Provider(name: "Messages", baseURL: endpoint, api: .messages,
                                 models: ["fixture/assistant"], requiresKey: true)
-        var settings = DesktopSettings(providers: [responses, messages])
+        let chat = Provider(name: "Chat", baseURL: endpoint + "/v1", api: .chat,
+                            models: ["fixture/pi"], requiresKey: true)
+        var settings = DesktopSettings(providers: [responses, messages, chat])
         settings.routes = [.desktop: .fixed(settings.models[0]), .codex: .fixed(settings.models[1]),
-                           .claude: .fixed(settings.models[2])]
+                           .claude: .fixed(settings.models[2]), .pi: .fixed(settings.models[3])]
 
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let bridge = AgentBridge(home: root.appendingPathComponent(".codex"),
                                  state: root.appendingPathComponent("state"), port: ports.gateway)
-        try bridge.connect()
-        _ = try bridge.installClaudeLauncher()
+        if CommandLine.arguments.contains("--codex") { try bridge.connect() }
+        if CommandLine.arguments.contains("--claude") { _ = try bridge.installClaudeLauncher() }
+        if CommandLine.arguments.contains("--pi") { _ = try bridge.installPiLauncher() }
         let config = try RouterConfig.render(settings, ports: ports)
         try config.write(to: root.appendingPathComponent("config.yaml"), options: .withoutOverwriting)
-        let keys = [responses.keyVariable: "responses-only", messages.keyVariable: "messages-only"]
+        let keys = [responses.keyVariable: "responses-only", messages.keyVariable: "messages-only",
+                    chat.keyVariable: "chat-only"]
         FileHandle.standardOutput.write(try JSONEncoder().encode(keys))
     }
 }
