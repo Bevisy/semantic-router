@@ -78,7 +78,7 @@ func readPlaygroundGateway(cfg *config.Config) (*url.URL, playgroundClientPolici
 		Entrypoints []routerconfig.CanonicalEntrypoint `yaml:"entrypoints"`
 		Listeners   yaml.Node                          `yaml:"listeners"`
 	}
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	if err = yaml.Unmarshal(data, &document); err != nil {
 		return nil, nil, errors.New("runtime entrypoints are unavailable")
 	}
 	var desktopPolicy *routerconfig.EntrypointClientAuth
