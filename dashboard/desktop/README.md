@@ -22,15 +22,16 @@ open "dashboard/desktop/build/vSR Desktop.app"
 
 The app is signed locally with an ad hoc signature. It has no Developer ID
 signature or notarization. Keep it on the build machine. To iterate on Swift
-while reusing the existing Go binaries, React bundle and recipes, quit the
-app and run the following command.
+while reusing the existing Go binaries, React bundle, WebAssembly compiler
+and recipes, quit the app and run the following command.
 
 ```sh
 dashboard/desktop/Scripts/build.sh "dashboard/desktop/build/vSR Desktop.app/Contents/Resources"
 ```
 
-Build from source again after changing either Go service, the frontend or
-recipes. The desktop stack needs neither Colima nor local model weights.
+Build from source again after changing either Go service, the frontend,
+the WebAssembly compiler or recipes. The desktop stack needs neither Colima
+nor local model weights.
 
 ## First request
 
@@ -40,6 +41,8 @@ recipes. The desktop stack needs neither Colima nor local model weights.
 2. Set an API key if required. **获取模型** reads the provider's models endpoint.
    You can also paste model IDs separated by commas or newlines. **测试连接**
    sends a short request to the selected model and may incur provider charges.
+   Changing the host, port or base path requires a new key for an authenticated
+   endpoint. Desktop never transfers the previous key to the new address.
 3. Choose **保存**, then **启动网关**. The first available model becomes the
    default. Open **Playground**, select `vsr/desktop` and send a message.
    Return to **概览** to see which model handled the request.
@@ -65,6 +68,10 @@ For each new instruction on an automatic route, the Router sends up to 4,096
 bytes of the current user input to `vllm-sr/mobius-1`. Treat this text as
 data shared with the hosted service. An advanced decision selects the advanced
 model. An unknown result, error or timeout falls back to the standard model.
+When the Router reports a failed decision, **最近路由** marks that request
+**回退到标准**. Hover over the label for the reason. An HTTP error appears
+separately if the request also failed.
+
 A recognized tool continuation can reuse the previous decision. Fixed routes
 skip the decision service. The generation provider still receives the inference
 request, including applicable conversation history and tools.
@@ -125,9 +132,9 @@ dashboard/desktop/Scripts/test.sh
 dashboard/desktop/Scripts/test.sh --keychain --claude --pi
 ```
 
-The first command uses the packaged services, temporary directories, local HTTP
-fixtures and a hidden WebKit view. It requires a macOS graphical session and
-Python 3. The second also exercises temporary Keychain entries and the named
+The first command tests the packaged WebAssembly compiler, services, local HTTP
+fixtures and a hidden WebKit view. It requires a macOS graphical session,
+Node.js and Python 3. The second also exercises temporary Keychain entries and the named
 installed CLIs with isolated homes and loopback-only network access. An
 explicit `--codex` adds the real Codex CLI. No hosted keys are needed.
 
