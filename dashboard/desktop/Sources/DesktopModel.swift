@@ -13,8 +13,8 @@ enum GatewayPhase: String {
     var busy: Bool { self == .starting || self == .applying || self == .stopping }
 }
 
-struct RouteHistory: Decodable {
-    struct Entry: Decodable, Identifiable {
+struct RouteHistory: Decodable, Equatable {
+    struct Entry: Decodable, Identifiable, Equatable {
         let id: String
         let timestamp: String
         let original_model: String?
@@ -117,7 +117,8 @@ final class DesktopModel: ObservableObject {
         let session = adminPassword
         let response = try? await runtime.recentReplays(limit: 5)
         guard phase == .running, session == adminPassword else { return }
-        history = response.flatMap { try? JSONDecoder().decode(RouteHistory.self, from: $0) }
+        let recent = response.flatMap { try? JSONDecoder().decode(RouteHistory.self, from: $0) }
+        if recent != history { history = recent }
     }
 
     func providerKey(_ provider: Provider) -> Credential {

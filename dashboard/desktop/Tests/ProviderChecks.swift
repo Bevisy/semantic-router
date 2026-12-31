@@ -66,11 +66,10 @@ struct ProviderChecks {
         precondition(ProviderPreset.hosted.models == ["vllm-sr/auto"])
         precondition(ProviderPreset.hosted.baseURL == "https://app.vllm-sr.ai/v1")
         let magpie = ProviderPreset.local.first { $0.name == "Magpie" }
-        precondition(magpie?.baseURL == "http://127.0.0.1:3425/v1" && magpie?.requiresKey == true)
+        precondition(magpie?.baseURL == "http://127.0.0.1:3425/v1" && magpie?.requiresKey == false)
         var draft = ProviderDraft(provider: nil, storedKey: "ignored")
         magpie?.apply(to: &draft)
-        precondition(!draft.canReuseKey && (try? draft.connection()) == nil)
-        draft.skipKey = true
+        precondition(!draft.canReuseKey)
         let local = try draft.connection()
         precondition(local.key == nil)
         ProviderPreset.hosted.apply(to: &draft)
@@ -107,6 +106,8 @@ struct ProviderChecks {
         let local = try ProviderProbe(baseURL: origin, api: .chat, key: nil)
         let ids = try await local.fetchModels()
         precondition(ids == ["public"])
+        let decision = try await probe("/v1/systemone").testDecision(model: "vllm-sr/mobius-1")
+        precondition(decision == "standard")
         for (path, expected) in [("/redirect", "重定向"), ("/denied", "身份验证"), ("/bad", "无法读取"),
                                  ("/oversize", "响应过大"), ("/empty", "有效文本")] {
             do {
@@ -182,6 +183,9 @@ private enum LoopbackProvider {
             precondition(messages == headers.contains("anthropic-version: 2023-06-01"))
             precondition(messages != headers.contains("authorization: bearer fixture"))
             switch request {
+            case "post /v1/systemone":
+                precondition(!messages && body.contains("tier") && body.contains("criteria") && body.contains("Git"))
+                result = #"{"answers":{"tier":{"type":"choice","choice":"standard"}}}"#
             case "get /nested/v1/models":
                 result = #"{"data":[{"id":"org/model:8b"},{"id":"a"},{"id":"a"},{"id":"echo-fixture"}]}"#
             case "get /redirect/models":

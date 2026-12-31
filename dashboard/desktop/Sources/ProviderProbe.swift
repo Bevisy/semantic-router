@@ -210,8 +210,27 @@ struct ProviderProbe {
         }
     }
 
-    private func exchange(path: String, limit: Int, body: [String: Any]? = nil) async throws -> Data {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+    func testDecision(model: String) async throws -> String {
+        let question: [String: Any] = [
+            "type": "choice", "instructions": "Which level of reasoning does this request need?",
+            "criteria": ["standard": "A routine command", "advanced": "Multi-step planning or design"],
+        ]
+        let data = try await exchange(path: nil, limit: 256 << 10, body: [
+            "model": model, "state": "How do I show the current Git branch?", "questions": ["tier": question],
+        ])
+        struct Result: Decodable {
+            struct Answer: Decodable { let choice: String }
+            let answers: [String: Answer]
+        }
+        guard let value = try? JSONDecoder().decode(Result.self, from: data).answers["tier"]?.choice,
+              ["standard", "advanced"].contains(value) else {
+            throw ProviderIssue("决策服务未返回可识别的分级。")
+        }
+        return value
+    }
+
+    private func exchange(path: String?, limit: Int, body: [String: Any]? = nil) async throws -> Data {
+        var request = URLRequest(url: path.map { baseURL.appendingPathComponent($0) } ?? baseURL)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if api == .messages {
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")

@@ -126,7 +126,7 @@ struct RouterConfigChecks {
     }
 
     private static func checkRejections(_ settings: DesktopSettings, disabled: Provider) throws {
-        func reject(_ selectedPorts: Ports = ports, _ edit: (inout DesktopSettings) -> Void) throws {
+        func reject(_ selectedPorts: Ports = ports, _ edit: (inout DesktopSettings) -> Void) throws { // codespell:ignore inout
             var invalid = settings
             edit(&invalid)
             do {

@@ -14,7 +14,7 @@ struct ProviderPreset: Identifiable {
     static let hosted = ProviderPreset(name: "vLLM Semantic Router", baseURL: "https://app.vllm-sr.ai/v1",
                                        models: ["vllm-sr/auto"])
     static let local = [
-        ProviderPreset(name: "Magpie", baseURL: "http://127.0.0.1:3425/v1"),
+        ProviderPreset(name: "Magpie", baseURL: "http://127.0.0.1:3425/v1", requiresKey: false),
         ProviderPreset(name: "vLLM", baseURL: "http://127.0.0.1:8000/v1", requiresKey: false),
         ProviderPreset(name: "Ollama", baseURL: "http://127.0.0.1:11434/v1", requiresKey: false),
     ]
@@ -24,7 +24,7 @@ struct ProviderPreset: Identifiable {
         return presets(from: data)
     }()
 
-    func apply(to draft: inout ProviderDraft) {
+    func apply(to draft: inout ProviderDraft) { // codespell:ignore inout
         draft.baseURL = baseURL
         draft.provider.name = name
         draft.provider.api = api
