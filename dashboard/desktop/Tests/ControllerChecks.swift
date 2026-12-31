@@ -3,6 +3,7 @@ import Foundation
 @main @MainActor
 struct ControllerChecks {
     static func main() async throws {
+        try checkHistory()
         let files = FileManager.default
         let temp = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: temp) }
@@ -27,6 +28,34 @@ struct ControllerChecks {
         await model.shutdown()
         precondition(model.phase == .stopped && !model.runtime.isRunning)
         print("PASS independent clients, routing, persistence, rollback, last provider shutdown")
+    }
+
+    private static func checkHistory() throws {
+        let json = """
+        {"total": 8, "data": [
+          {"id":"normal","timestamp":"t","decision":"standard","response_status":200,"lifecycle_state":"completed"},
+          {"id":"fallback","timestamp":"t","decision":"standard","response_status":200,
+           "route_diagnostics":{"signal_errors":{"systemone:tier":"systemone_unavailable"},
+                                "applied_unknown_policies":{"advanced":"no_match"}}},
+          {"id":"limited","timestamp":"t","decision":"advanced","response_status":429,"lifecycle_state":"failed"},
+          {"id":"legacy","timestamp":"t","decision":"fixed"},
+          {"id":"partial","timestamp":"t","lifecycle_state":"failed"},
+          {"id":"other","timestamp":"t","decision":"standard","route_diagnostics":{"signal_errors":{"other":"error"}}},
+          {"id":"unknown","timestamp":"t","decision":"standard",
+           "route_diagnostics":{"applied_unknown_policies":{"advanced":"no_match"}}},
+          {"id":"both","timestamp":"t","decision":"standard","response_status":503,
+           "route_diagnostics":{"signal_errors":{"systemone:tier":"private-detail"}}}
+        ]}
+        """
+        let entries = try JSONDecoder().decode(RouteHistory.self, from: Data(json.utf8)).data
+        precondition(entries[0].fallbackReason == nil && entries[0].failureLabel == nil)
+        precondition(entries[1].fallbackReason?.contains("决策服务不可用") == true && entries[1].failureLabel == nil)
+        precondition(entries[2].fallbackReason == nil && entries[2].failureLabel == "请求失败 · HTTP 429")
+        precondition(entries[3].fallbackReason == nil && entries[3].failureLabel == nil)
+        precondition(entries[4].decision == nil && entries[4].failureLabel == "请求失败")
+        precondition(entries[5].fallbackReason == nil)
+        precondition(entries[6].fallbackReason != nil)
+        precondition(entries[7].fallbackReason == entries[6].fallbackReason && entries[7].failureLabel == "请求失败 · HTTP 503")
     }
 
     static func check(_ model: DesktopModel, baseURL: String) async throws {

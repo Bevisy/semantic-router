@@ -15,11 +15,38 @@ enum GatewayPhase: String {
 
 struct RouteHistory: Decodable, Equatable {
     struct Entry: Decodable, Identifiable, Equatable {
+        private struct Diagnostics: Decodable, Equatable {
+            let signal_errors: [String: String]?
+            let applied_unknown_policies: [String: String]?
+        }
+
         let id: String
         let timestamp: String
         let original_model: String?
         let selected_model: String?
         let decision: String?
+        private let route_diagnostics: Diagnostics?
+        private let response_status: Int?
+        private let lifecycle_state: String?
+
+        var fallbackReason: String? {
+            guard decision == "standard", let diagnostics = route_diagnostics else { return nil }
+            let error = diagnostics.signal_errors?["systemone:tier"]
+            if error == "systemone_unavailable" {
+                return "MOBIUS-1 决策服务不可用，已使用标准模型。"
+            }
+            if error?.isEmpty == false || diagnostics.applied_unknown_policies?["advanced"] == "no_match" {
+                return "决策服务未能判断任务难度，已使用标准模型。"
+            }
+            return nil
+        }
+
+        var failureLabel: String? {
+            if let status = response_status, (400...599).contains(status) {
+                return "请求失败 · HTTP \(status)"
+            }
+            return lifecycle_state == "failed" ? "请求失败" : nil
+        }
     }
     let total: Int
     let data: [Entry]

@@ -141,15 +141,28 @@ struct Overview: View {
             }
             if let records = model.history?.data, !records.isEmpty {
                 ForEach(records) { record in
+                    let selected = name(record.selected_model)
                     Divider()
                     HStack(spacing: 12) {
                         Text(time(record.timestamp)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                        Text(verbatim: record.original_model ?? "—").frame(width: 100, alignment: .leading)
+                            .fixedSize()
+                        Text(verbatim: record.original_model ?? "—").lineLimit(1).truncationMode(.middle)
+                            .frame(width: 100, alignment: .leading)
                         Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                        Text(verbatim: name(record.selected_model)).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Text(["fixed": "固定", "advanced": "高级", "standard": "标准"][record.decision ?? ""] ?? "—")
-                            .font(.callout).foregroundStyle(.secondary)
+                        Text(verbatim: selected).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading).help(selected)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            if let reason = record.fallbackReason {
+                                Text("回退到标准").foregroundStyle(.orange).help(reason)
+                            } else {
+                                Text(["fixed": "固定", "advanced": "高级", "standard": "标准"][record.decision ?? ""] ?? "—")
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let failure = record.failureLabel {
+                                Text(failure).foregroundStyle(.red)
+                            }
+                        }
+                        .font(.callout).fixedSize()
                     }
                 }
             } else {
