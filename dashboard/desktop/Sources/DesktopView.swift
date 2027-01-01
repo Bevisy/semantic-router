@@ -81,58 +81,12 @@ final class Navigation: ObservableObject {
     }
 }
 
-struct DesktopView: View {
+struct Sidebar: View {
     @ObservedObject var model: DesktopModel
     @ObservedObject var navigation: Navigation
-    @UIState private var webRevision = 0
 
     var body: some View {
-        HStack(spacing: 0) {
-            if let path = navigation.page.path, model.running {
-                web(path)
-            } else {
-                sidebar
-                Divider()
-                VStack(spacing: 0) {
-                    if let problem = model.problem { warning(problem) }
-                    ScrollView {
-                        Group {
-                            switch navigation.page {
-                            case .overview: Overview(model: model, navigation: navigation)
-                            case .providers: ProvidersView(model: model, navigation: navigation)
-                            case .decision: DecisionView(model: model, navigation: navigation)
-                            case .clients: ClientsView(model: model)
-                            default: offline
-                            }
-                        }
-                        .frame(maxWidth: 860, alignment: .leading)
-                        .padding(32)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .id(navigation.page)
-                }
-                .background(Color(nsColor: .windowBackgroundColor))
-            }
-        }
-        .frame(minWidth: 870, minHeight: 600)
-        .tint(.indigo)
-        .sheet(item: $navigation.edit) { edit in
-            ProviderEditor(provider: edit.provider, storedKey: edit.storedKey) { provider, key in
-                try await model.saveProvider(provider, key: key)
-                if model.settings.providers.count == 1 && edit.provider == nil { navigation.open(.overview) }
-            }
-        }
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 9) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 34, height: 34)
-                Text("vSR Desktop").font(.title3.weight(.semibold))
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 15)
+        VStack(spacing: 12) {
             List(selection: $navigation.page) {
                 Section("路由") {
                     ForEach(Page.allCases.filter { $0.path == nil }, id: \.self) { item in
@@ -146,7 +100,8 @@ struct DesktopView: View {
                 }
             }
             .listStyle(.sidebar)
-            Divider()
+            .scrollContentBackground(.hidden)
+            Divider().padding(.horizontal, 14)
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     StatusLabel(phase: model.phase)
@@ -165,16 +120,67 @@ struct DesktopView: View {
                 .accessibilityLabel(model.running ? "停止网关" : "启动网关")
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 17)
+            .padding(.bottom, 16)
         }
-        .frame(width: 196)
-        .background(.regularMaterial)
     }
 
     private func navRow(_ page: Page) -> some View {
         Label(page.rawValue, systemImage: page.symbol)
             .padding(.vertical, 4)
             .tag(page)
+    }
+}
+
+struct DesktopView: View {
+    @ObservedObject var model: DesktopModel
+    @ObservedObject var navigation: Navigation
+    @UIState private var webRevision = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let problem = model.problem { warning(problem) }
+            if let path = navigation.page.path, model.running {
+                web(path)
+            } else {
+                GeometryReader { viewport in
+                    let inset: CGFloat = viewport.size.width < 520 ? 16 : 28
+                    ScrollView {
+                        content
+                            .frame(maxWidth: 760)
+                            .padding(inset)
+                            .frame(maxWidth: .infinity, minHeight: viewport.size.height,
+                                   alignment: isEmpty ? .center : .top)
+                    }
+                    .id(navigation.page)
+                }
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(item: $navigation.edit) { edit in
+            ProviderEditor(provider: edit.provider, storedKey: edit.storedKey) { provider, key in
+                try await model.saveProvider(provider, key: key)
+                if model.settings.providers.count == 1 && edit.provider == nil { navigation.open(.overview) }
+            }
+        }
+    }
+
+    private var isEmpty: Bool {
+        switch navigation.page {
+        case .overview: model.settings.models.isEmpty
+        case .providers: model.settings.providers.isEmpty
+        case .clients, .decision: false
+        default: !model.running
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch navigation.page {
+        case .overview: Overview(model: model, navigation: navigation)
+        case .providers: ProvidersView(model: model, navigation: navigation)
+        case .decision: DecisionView(model: model, navigation: navigation)
+        case .clients: ClientsView(model: model)
+        default: offline
+        }
     }
 
     private func warning(_ text: String) -> some View {
@@ -205,7 +211,6 @@ struct DesktopView: View {
                 GatewayButton(model: model)
             }
         }
-        .frame(minHeight: 400)
     }
 
     private func web(_ path: String) -> some View {
@@ -216,19 +221,23 @@ struct DesktopView: View {
                 } label: {
                     Label("返回桌面", systemImage: "chevron.left")
                 }
+                .help("返回桌面")
                 Spacer()
                 Picker("Web 控制台", selection: $navigation.page) {
                     ForEach(Page.allCases.filter { $0.path != nil }, id: \.self) { page in
                         Text(page.rawValue).tag(page)
                     }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 360)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 360)
                 Spacer()
                 Button { webRevision += 1 } label: {
                     Label("重新连接", systemImage: "arrow.clockwise")
                 }
                 .help("重新登录并加载控制台")
             }
+            .labelStyle(.iconOnly)
             .padding(.vertical, 9)
             .padding(.horizontal, 16)
             Divider()
@@ -264,7 +273,6 @@ struct GatewayButton: View {
             Label(model.running ? "停止网关" : "启动网关", systemImage: model.running ? "stop.fill" : "play.fill")
         }
         .buttonStyle(.borderedProminent)
-        .tint(model.running ? Color.secondary : .indigo)
         .controlSize(.large)
         .disabled(model.phase.busy || model.settings.models.isEmpty)
     }
@@ -276,7 +284,7 @@ struct PageTitle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 25, weight: .bold))
+            Text(title).font(.title2.weight(.semibold))
             Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,10 +295,9 @@ struct Panel<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 15) { content }
-            .padding(18)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(.primary.opacity(0.09)))
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

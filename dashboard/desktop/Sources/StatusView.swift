@@ -34,7 +34,9 @@ struct StatusView: View {
                 if !model.settings.models.isEmpty { GatewayButton(model: model) }
             }
             if let problem = model.problem {
-                Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.red)
+                    .lineLimit(3).help(problem)
             }
             Divider()
             if model.settings.models.isEmpty {
@@ -42,15 +44,14 @@ struct StatusView: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(Client.allCases, id: \.self) { client in
-                    HStack {
-                        Text(client.title).frame(width: 92, alignment: .leading)
+                    HStack(spacing: 12) {
+                        Text(client.title).frame(width: 90, alignment: .leading)
                         RouteMenu(model: model, client: client) { open(.decision) }
-                            .menuStyle(.button)
-                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
-                Divider()
             }
+            Divider()
             HStack {
                 Button("服务商") { open(.providers) }
                 Button("智能路由") { open(.decision) }
@@ -77,15 +78,15 @@ struct StatusView: View {
                 .menuStyle(.borderlessButton).fixedSize().help("状态栏显示与更多操作")
                 .accessibilityLabel("更多操作")
             }
-            HStack {
+            HStack(spacing: 12) {
                 Button("打开主窗口") { open(.overview) }
-                Spacer()
+                Spacer(minLength: 0)
                 Button("Dashboard") { open(.dashboard) }.disabled(!model.running)
                 Button("Playground") { open(.playground) }.disabled(!model.running)
             }
             .buttonStyle(.link)
+            .font(.callout)
         }
         .padding(16).frame(width: 354)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 }

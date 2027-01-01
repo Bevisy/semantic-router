@@ -9,6 +9,10 @@ struct RouteMenu: View {
         client == .desktop ? model.settings.route(for: client) : model.settings.routes[client]
     }
 
+    private var title: String {
+        current == nil ? "跟随默认模型" : model.settings.title(for: client)
+    }
+
     var body: some View {
         Menu {
             if client != .desktop {
@@ -29,11 +33,15 @@ struct RouteMenu: View {
                 }
             }
         } label: {
-            Text(current == nil ? "跟随默认模型" : model.settings.title(for: client))
+            Text(verbatim: title)
                 .lineLimit(1).truncationMode(.middle)
+                .frame(minWidth: 130, maxWidth: .infinity, alignment: .leading)
         }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
         .accessibilityLabel(client.title)
-        .help(model.settings.title(for: client))
+        .accessibilityValue(title)
+        .help(current == nil ? title + " · " + model.settings.title(for: client) : title)
         .disabled(model.phase.busy || model.settings.models.isEmpty)
     }
 
@@ -42,7 +50,7 @@ struct RouteMenu: View {
             model.perform { try await model.select(route, for: client) }
         } label: {
             if current == route {
-                Label(label, systemImage: "checkmark")
+                Label { Text(verbatim: label) } icon: { Image(systemName: "checkmark") }
             } else {
                 Text(verbatim: label)
             }
@@ -55,16 +63,18 @@ struct Overview: View {
     @ObservedObject var navigation: Navigation
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            HStack {
-                PageTitle(title: "模型路由", detail: "为本机应用和编程助手分配模型。")
-                if !model.settings.models.isEmpty { GatewayButton(model: model) }
-            }
+        Group {
             if model.settings.models.isEmpty {
                 welcome
             } else {
-                routes
-                recent
+                VStack(alignment: .leading, spacing: 24) {
+                    HStack {
+                        PageTitle(title: "模型路由", detail: "为本机应用和编程助手分配模型。")
+                        GatewayButton(model: model)
+                    }
+                    routes
+                    recent
+                }
             }
         }
         .task { await model.refresh() }
@@ -72,29 +82,26 @@ struct Overview: View {
 
     private var welcome: some View {
         let first = model.settings.providers.isEmpty
-        return Panel {
-            VStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 90, height: 90)
-                Text(first ? "接入第一个服务商" : "启用一个服务商")
-                    .font(.title2.weight(.semibold))
-                Text(first ? "可连接本机 Magpie、vLLM 或云端 API。\n一个模型就能开始，添加第二个模型后可配置智能路由。"
-                           : "所有服务商均已停用。启用后即可启动本地网关。")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    .lineSpacing(4)
-                Button {
-                    if first { navigation.edit = .init() } else { navigation.open(.providers) }
-                } label: {
-                    Label(first ? "添加服务商" : "管理服务商", systemImage: first ? "plus" : "server.rack")
-                }
-                .controlSize(.large).buttonStyle(.borderedProminent)
-                .padding(.top, 5)
+        return VStack(spacing: 14) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().frame(width: 80, height: 80)
+            Text(first ? "接入第一个服务商" : "启用一个服务商")
+                .font(.title2.weight(.semibold))
+            Text(first ? "连接本机 Magpie、vLLM 或云端 API。\n选择一个模型即可启动网关。"
+                       : "所有服务商均已停用。启用后即可启动本地网关。")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 340)
+            Button {
+                if first { navigation.edit = .init() } else { navigation.open(.providers) }
+            } label: {
+                Label(first ? "添加服务商" : "管理服务商", systemImage: first ? "plus" : "server.rack")
             }
-            .padding(.vertical, 42).frame(maxWidth: .infinity)
-            Divider()
-            Label("默认使用固定模型。只有启用智能路由后，请求才会交给决策服务分级。", systemImage: "lock.shield")
-                .font(.callout).foregroundStyle(.secondary)
+            .controlSize(.large).buttonStyle(.borderedProminent)
+            .padding(.top, 6)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private var routes: some View {
@@ -109,25 +116,48 @@ struct Overview: View {
             ForEach(Client.allCases, id: \.self) { client in
                 Divider()
                 HStack(spacing: 12) {
-                    Image(systemName: client.symbol).foregroundStyle(.indigo).font(.title3)
+                    Image(systemName: client.symbol).foregroundStyle(.secondary).font(.title3)
                         .frame(width: 22)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(client.title).fontWeight(.medium)
                         Text(client.alias).font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
-                    Spacer()
+                    .frame(width: 86, alignment: .leading)
+                    Spacer(minLength: 0)
                     RouteMenu(model: model, client: client) { navigation.open(.decision) }
-                        .frame(maxWidth: 330)
+                        .frame(maxWidth: 330, alignment: .trailing)
                 }
             }
-            HStack {
-                Text("修改仅影响发往本网关的新请求，不会更改客户端配置。")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("接入客户端") { navigation.open(.clients) }
-                Button("配置智能路由") { navigation.open(.decision) }
+            Divider()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    routeNote.fixedSize()
+                    Spacer(minLength: 0)
+                    routeActions
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    routeNote
+                    HStack {
+                        Spacer()
+                        routeActions
+                    }
+                }
             }
         }
+    }
+
+    private var routeNote: some View {
+        Text("修改仅影响发往本网关的新请求，不会更改客户端配置。")
+            .font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var routeActions: some View {
+        HStack {
+            Button("接入客户端") { navigation.open(.clients) }
+            Button("配置智能路由") { navigation.open(.decision) }
+        }
+        .fixedSize()
     }
 
     private var recent: some View {
@@ -142,29 +172,8 @@ struct Overview: View {
             }
             if let records = model.history?.data, !records.isEmpty {
                 ForEach(records) { record in
-                    let selected = name(record.selected_model)
                     Divider()
-                    HStack(spacing: 12) {
-                        Text(time(record.timestamp)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                            .fixedSize()
-                        Text(verbatim: record.original_model ?? "—").lineLimit(1).truncationMode(.middle)
-                            .frame(width: 100, alignment: .leading)
-                        Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                        Text(verbatim: selected).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading).help(selected)
-                        VStack(alignment: .trailing, spacing: 2) {
-                            if let reason = record.fallbackReason {
-                                Text("回退到标准").foregroundStyle(.orange).help(reason)
-                            } else {
-                                Text(["fixed": "固定", "advanced": "高级", "standard": "标准"][record.decision ?? ""] ?? "—")
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let failure = record.failureLabel {
-                                Text(failure).foregroundStyle(.red)
-                            }
-                        }
-                        .font(.callout).fixedSize()
-                    }
+                    recentRow(record)
                 }
             } else {
                 Divider()
@@ -174,10 +183,38 @@ struct Overview: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     if model.running {
-                        Button("打开 Playground") { navigation.open(.playground) }
+                        Button("打开 Playground") { navigation.open(.playground) }.fixedSize()
                     }
                 }
             }
+        }
+    }
+
+    private func recentRow(_ record: RouteHistory.Entry) -> some View {
+        let original = record.original_model ?? "—"
+        let selected = name(record.selected_model)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(verbatim: original).help(original)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                Text(verbatim: selected).help(selected)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .lineLimit(1).truncationMode(.middle)
+            HStack {
+                Text(time(record.timestamp)).monospacedDigit()
+                Spacer()
+                if let reason = record.fallbackReason {
+                    Text("回退到标准").foregroundStyle(.orange).help(reason)
+                } else {
+                    Text(["fixed": "固定", "advanced": "高级", "standard": "标准"][record.decision ?? ""] ?? "—")
+                }
+                if let failure = record.failureLabel {
+                    Text(failure).foregroundStyle(.red)
+                }
+            }
+            .font(.callout).foregroundStyle(.secondary)
         }
     }
 

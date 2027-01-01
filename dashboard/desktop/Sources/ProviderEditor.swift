@@ -92,37 +92,48 @@ struct ProviderEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "server.rack")
-                    .font(.title2)
-                    .foregroundStyle(.indigo)
-                    .frame(width: 36, height: 36)
-                    .background(.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityHidden(true)
-                Text(adding ? "添加服务商" : "编辑服务商").font(.title2.bold())
+            HStack {
+                Text(adding ? "添加服务商" : "编辑服务商").font(.headline)
                 Spacer()
                 Toggle("启用", isOn: $draft.provider.enabled)
                     .toggleStyle(.switch)
                     .disabled(operation != nil)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+            Form {
+                Section {
                     connectionFields
-                    Divider()
-                    modelFields
+                } header: {
+                    HStack {
+                        Text("服务连接")
+                        Spacer()
+                        if adding { presets }
+                    }
                 }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 18)
-                .disabled(operation != nil)
+                Section {
+                    modelFields
+                } header: {
+                    HStack {
+                        Text("模型")
+                        if !draft.modelIDs.isEmpty { hint("已添加 \(draft.modelIDs.count) 个") }
+                        Spacer()
+                        Button {
+                            if discovered.isEmpty { run(.discover) } else { picking = true }
+                        } label: {
+                            Label(discovered.isEmpty ? "获取模型" : "选择模型", systemImage: "list.bullet")
+                        }
+                        .popover(isPresented: $picking, arrowEdge: .bottom) { modelPicker }
+                    }
+                }
             }
+            .formStyle(.grouped)
+            .disabled(operation != nil)
             Divider()
             footer
         }
-        .frame(width: 600, height: 600)
-        .tint(.indigo)
+        .frame(minWidth: 500, idealWidth: 552, maxWidth: 580, minHeight: 340, idealHeight: 412, maxHeight: 412)
         .interactiveDismissDisabled(operation == .save)
         .onDisappear { task?.cancel() }
         .onChange(of: draft.baseURL) { resetDiscovery() }
@@ -135,55 +146,49 @@ struct ProviderEditor: View {
     }
 
     private var connectionFields: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("服务连接").font(.headline)
-                Spacer()
-                if adding { presets }
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+            row("名称") {
+                TextField("名称", text: $draft.provider.name, prompt: Text("我的模型服务"))
             }
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
-                row("名称") {
-                    TextField("名称", text: $draft.provider.name, prompt: Text("我的模型服务"))
+            row("接口类型") {
+                Picker("接口类型", selection: $draft.provider.api) {
+                    Text("Chat Completions").tag(ProviderAPI.chat)
+                    Text("Responses").tag(ProviderAPI.responses)
+                    Text("Messages").tag(ProviderAPI.messages)
                 }
-                row("接口类型") {
-                    Picker("接口类型", selection: $draft.provider.api) {
-                        Text("Chat Completions").tag(ProviderAPI.chat)
-                        Text("Responses").tag(ProviderAPI.responses)
-                        Text("Messages").tag(ProviderAPI.messages)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+            row("基础地址") {
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("基础地址", text: $draft.baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
+                        .autocorrectionDisabled()
+                    hint("省略路径时使用 /v1。仅本机可用 HTTP。")
                 }
-                row("基础地址") {
-                    VStack(alignment: .leading, spacing: 5) {
-                        TextField("基础地址", text: $draft.baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
-                            .autocorrectionDisabled()
-                        hint("填写 API 根路径，省略路径时默认使用 /v1。仅本机可用 HTTP。")
-                    }
-                }
-                row("API 密钥") {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            SecureField("API 密钥", text: $draft.newKey, prompt: Text(keyPrompt))
-                                .disabled(draft.skipKey)
-                            if draft.provider.requiresKey {
-                                Toggle("无需密钥", isOn: $draft.skipKey)
-                                    .toggleStyle(.checkbox)
-                                    .fixedSize()
-                            }
+            }
+            row("API 密钥") {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        SecureField("API 密钥", text: $draft.newKey, prompt: Text(keyPrompt))
+                            .disabled(draft.skipKey)
+                        if draft.provider.requiresKey {
+                            Toggle("无需密钥", isOn: $draft.skipKey)
+                                .toggleStyle(.checkbox)
+                                .fixedSize()
                         }
-                        if draft.skipKey {
-                            hint(adding ? "保存后将不使用密钥。" : "保存后将不使用密钥，并移除原有密钥。")
-                        } else if draft.provider.requiresKey && !draft.canReuseKey {
-                            hint("此地址没有可复用的密钥，请输入新密钥或选择无需密钥。")
-                        } else {
-                            hint("密钥保存在 macOS 钥匙串中。")
-                        }
+                    }
+                    if draft.skipKey {
+                        hint(adding ? "保存后将不使用密钥。" : "保存后将不使用密钥，并移除原有密钥。")
+                    } else if draft.provider.requiresKey && !draft.canReuseKey {
+                        hint("请输入新密钥或选择无需密钥。")
+                    } else {
+                        hint("密钥保存在 macOS 钥匙串中。")
                     }
                 }
             }
-            .textFieldStyle(.roundedBorder)
         }
+        .textFieldStyle(.roundedBorder)
     }
 
     private var keyPrompt: String {
@@ -219,41 +224,44 @@ struct ProviderEditor: View {
     }
 
     private var modelFields: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("模型").font(.headline)
-                if !draft.modelIDs.isEmpty { hint("已添加 \(draft.modelIDs.count) 个") }
-                Spacer()
-                Button {
-                    if discovered.isEmpty { run(.discover) } else { picking = true }
-                } label: {
-                    Label(discovered.isEmpty ? "获取模型" : "选择模型", systemImage: "list.bullet")
-                }
-                .popover(isPresented: $picking, arrowEdge: .bottom) { modelPicker }
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+            row("模型 ID") {
+                TextField("模型 ID", text: $draft.modelText,
+                          prompt: Text("手动填写，多个 ID 用逗号或换行分隔"), axis: .vertical)
+                    .lineLimit(2...4)
+                    .font(.body.monospaced())
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
             }
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
-                row("模型 ID") {
-                    TextField("模型 ID", text: $draft.modelText,
-                              prompt: Text("手动填写，多个 ID 用逗号或换行分隔"), axis: .vertical)
-                        .lineLimit(2...4)
-                        .font(.body.monospaced())
-                        .textFieldStyle(.roundedBorder)
-                        .autocorrectionDisabled()
-                }
-                row("测试模型") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Picker("测试模型", selection: Binding(get: { selectedModel }, set: { selection = $0 })) {
-                                if draft.modelIDs.isEmpty { Text("请先添加模型").tag("") }
-                                ForEach(draft.modelIDs, id: \.self) { Text(verbatim: $0).tag($0) }
+            row("测试模型") {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Menu {
+                            ForEach(draft.modelIDs, id: \.self) { id in
+                                Button { selection = id } label: {
+                                    if id == selectedModel {
+                                        Label { Text(verbatim: id) } icon: { Image(systemName: "checkmark") }
+                                    } else {
+                                        Text(verbatim: id)
+                                    }
+                                }
                             }
-                            .labelsHidden()
-                            .disabled(draft.modelIDs.isEmpty)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            Button("测试连接") { run(.test) }.disabled(selectedModel.isEmpty)
+                        } label: {
+                            Text(verbatim: selectedModel.isEmpty ? "请先添加模型" : selectedModel)
+                                .lineLimit(1).truncationMode(.middle)
+                                .frame(minWidth: 130, maxWidth: .infinity, alignment: .leading)
                         }
-                        hint("测试会向所选模型发送“Reply OK”，可能产生费用。")
+                        .menuStyle(.button)
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("测试模型")
+                        .accessibilityValue(selectedModel)
+                        .help(selectedModel)
+                        .disabled(draft.modelIDs.isEmpty)
+                        Button("测试连接") { run(.test) }
+                            .disabled(selectedModel.isEmpty)
+                            .fixedSize()
                     }
+                    hint("测试会向所选模型发送“Reply OK”，可能产生费用。")
                 }
             }
         }
@@ -288,8 +296,11 @@ struct ProviderEditor: View {
 
     private func row<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         GridRow(alignment: .firstTextBaseline) {
-            Text(title).foregroundStyle(.secondary).frame(width: 66, alignment: .trailing)
-            content().frame(maxWidth: .infinity, alignment: .leading)
+            Text(title).frame(width: 60, alignment: .trailing)
+            content()
+                .labelsHidden()
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -324,8 +335,8 @@ struct ProviderEditor: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(operation != nil || picking)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
     }
 
     private func resetDiscovery() {

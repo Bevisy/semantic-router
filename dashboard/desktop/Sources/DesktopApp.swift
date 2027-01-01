@@ -74,15 +74,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func installWindow(_ model: DesktopModel) {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: DesktopView(model: model, navigation: navigation)))
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.title = "vSR Desktop"
-        window.isReleasedWhenClosed = false
+        let window = DesktopSplitController.make(model: model, navigation: navigation)
         window.delegate = self
-        window.setContentSize(NSSize(width: 1130, height: 730))
-        window.center()
         window.setFrameAutosaveName("VSRDesktopWindow")
         self.window = window
+    }
+
+    @objc private func toggleSidebar() {
+        (window?.contentViewController as? NSSplitViewController)?.toggleSidebar(nil)
     }
 
     private func installStatusItem(_ model: DesktopModel, resources: URL) {
@@ -163,6 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let view = menu("显示")
+        let sidebar = view.addItem(withTitle: "显示或隐藏侧边栏", action: #selector(toggleSidebar), keyEquivalent: "s")
+        sidebar.keyEquivalentModifierMask = [.command, .control]
+        sidebar.target = self
         let window = menu("窗口")
         window.addItem(withTitle: "主窗口", action: #selector(showMainWindow), keyEquivalent: "1").target = self
         window.addItem(withTitle: "状态栏面板", action: #selector(openPanel), keyEquivalent: "P").target = self
@@ -194,5 +197,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         return .terminateLater
+    }
+}
+
+@MainActor
+final class DesktopSplitController: NSSplitViewController, NSToolbarDelegate {
+    private let sidebarItem = NSToolbarItem.Identifier("DesktopSidebar")
+
+    static func make(model: DesktopModel, navigation: Navigation) -> NSWindow {
+        let split = DesktopSplitController()
+        let sidebar = NSHostingController(rootView: Sidebar(model: model, navigation: navigation))
+        let detail = NSHostingController(rootView: DesktopView(model: model, navigation: navigation))
+        sidebar.sizingOptions = []
+        detail.sizingOptions = []
+        let source = NSSplitViewItem(sidebarWithViewController: sidebar)
+        source.minimumThickness = 180
+        source.maximumThickness = 284
+        source.preferredThicknessFraction = 0.21
+        source.canCollapse = true
+        split.addSplitViewItem(source)
+        let content = NSSplitViewItem(viewController: detail)
+        content.minimumThickness = 396
+        split.addSplitViewItem(content)
+
+        let window = NSWindow(contentViewController: split)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.title = "vSR Desktop"
+        window.isReleasedWhenClosed = false
+        let toolbar = NSToolbar(identifier: "Desktop")
+        toolbar.delegate = split
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        toolbar.isVisible = true
+        window.contentMinSize = NSSize(width: 680, height: 480)
+        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1130, height: 730)
+        window.setContentSize(NSSize(width: min(1080, screen.width * 0.85), height: min(740, screen.height * 0.85)))
+        window.center()
+        return window
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [sidebarItem, .sidebarTrackingSeparator]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard identifier == sidebarItem else { return nil }
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.label = "显示或隐藏侧边栏"
+        item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: item.label)
+        item.toolTip = item.label
+        item.target = self
+        item.action = #selector(toggleSidebar(_:))
+        return item
     }
 }

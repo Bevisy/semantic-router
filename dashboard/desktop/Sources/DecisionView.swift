@@ -16,31 +16,17 @@ struct DecisionView: View {
         VStack(alignment: .leading, spacing: 20) {
             PageTitle(title: "智能路由", detail: "由 MOBIUS-1 判断任务难度，再把请求发送到选定的模型。")
             Panel {
-                HStack {
-                    Label("决策服务", systemImage: "cloud").font(.headline)
-                    Spacer()
+                Label("决策服务", systemImage: "cloud").font(.headline)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: model.settings.decisionModel).font(.callout.monospaced())
+                    Text(verbatim: model.settings.decisionEndpoint)
+                        .font(.callout.monospaced()).foregroundStyle(.secondary)
                 }
-                Text(verbatim: model.settings.decisionEndpoint)
-                    .textSelection(.enabled).font(.callout.monospaced()).foregroundStyle(.secondary)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 Divider()
-                HStack(spacing: 12) {
-                    Text("API 密钥")
-                    SecureField(saved ? "已保存在钥匙串，留空继续使用" : "输入决策服务的密钥", text: editing($newKey))
-                        .textFieldStyle(.roundedBorder)
-                    if testing { ProgressView().controlSize(.small) }
-                    Button("测试决策") { test() }
-                        .disabled(trimmedKey.isEmpty && !saved && model.settings.decisionRequiresKey)
-                    if saved {
-                        Button(role: .destructive) { clearing = true } label: {
-                            Image(systemName: "trash")
-                        }
-                        .help("移除决策配置及密钥")
-                        .accessibilityLabel("移除决策配置及密钥")
-                    }
-                }
+                keyControls
                 Text("测试只发送一条示例 Git 问题。保存时，密钥会写入本机钥匙串。")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !feedback.isEmpty { Label(feedback, systemImage: "checkmark.circle").foregroundStyle(.green) }
                 if !failure.isEmpty { Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
             }
@@ -51,13 +37,16 @@ struct DecisionView: View {
                     let auto = Client.allCases.filter { model.settings.route(for: $0) == .automatic }
                     Text(auto.isEmpty ? "尚未启用" : "适用于" + auto.map(\.title).joined(separator: "、"))
                         .font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
                 if model.settings.models.count < 2 {
                     HStack {
                         Text("智能路由需要两个可用模型，可来自同一服务商。")
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("管理服务商") { navigation.open(.providers) }
+                            .fixedSize()
                     }
                 } else {
                     row("标准模型", note: "常规问题、简单修改或决策服务不可用时", choice: $standard)
@@ -97,20 +86,64 @@ struct DecisionView: View {
         }
     }
 
-    private func row(_ name: String, note: String, choice: Binding<ModelRef?>) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).fontWeight(.medium)
-                Text(note).font(.callout).foregroundStyle(.secondary)
+    private var keyControls: some View {
+        let field = SecureField(saved ? "已保存在钥匙串，留空继续使用" : "输入决策服务的密钥", text: editing($newKey))
+            .textFieldStyle(.roundedBorder)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                Text("API 密钥")
+                field.frame(minWidth: 230)
+                keyActions
             }
-            Spacer()
-            Picker(name, selection: editing(choice)) {
-                Text("请选择").tag(ModelRef?.none)
-                ForEach(model.settings.models) { ref in
-                    Text(verbatim: model.settings.label(for: ref)).tag(Optional(ref))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("API 密钥")
+                field
+                HStack {
+                    Spacer()
+                    keyActions
                 }
             }
-            .labelsHidden().frame(maxWidth: 310)
+        }
+    }
+
+    private var keyActions: some View {
+        HStack {
+            if testing { ProgressView().controlSize(.small) }
+            Button("测试决策") { test() }
+                .disabled(trimmedKey.isEmpty && !saved && model.settings.decisionRequiresKey)
+            if saved {
+                Button(role: .destructive) { clearing = true } label: {
+                    Image(systemName: "trash")
+                }
+                .help("移除决策配置及密钥")
+                .accessibilityLabel("移除决策配置及密钥")
+            }
+        }
+        .fixedSize()
+    }
+
+    private func row(_ name: String, note: String, choice: Binding<ModelRef?>) -> some View {
+        let description = VStack(alignment: .leading, spacing: 4) {
+            Text(name).fontWeight(.medium)
+            Text(note).font(.callout).foregroundStyle(.secondary)
+        }
+        let picker = Picker(name, selection: editing(choice)) {
+            Text("请选择").tag(ModelRef?.none)
+            ForEach(model.settings.models) { ref in
+                Text(verbatim: model.settings.label(for: ref)).tag(Optional(ref))
+            }
+        }
+        .pickerStyle(.menu).labelsHidden()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                description.fixedSize()
+                Spacer()
+                picker.frame(width: 310)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                description
+                picker.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
